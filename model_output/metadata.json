@@ -1,0 +1,35 @@
+{
+  "model": "MobileNetV2",
+  "framework": "PyTorch 2.14.0+cu130",
+  "class_names": [
+    "Not Wearing Safety Gear",
+    "Wearing Safety Gear"
+  ],
+  "class_indices": {
+    "Not Wearing Safety Gear": 0,
+    "Wearing Safety Gear": 1
+  },
+  "input_shape": [
+    3,
+    224,
+    224
+  ],
+  "normalize_mean": [
+    0.485,
+    0.456,
+    0.406
+  ],
+  "normalize_std": [
+    0.229,
+    0.224,
+    0.225
+  ],
+  "best_val_accuracy": 0.9718,
+  "trained_at": "2026-09-23T09:31:23.854436",
+  "inference": {
+    "threshold": 0.5,
+    "above": "Wearing Safety Gear (compliant)",
+    "below": "Not Wearing Safety Gear (violation)",
+    "note": "Apply sigmoid to raw logit before thresholding"
+  }
+}

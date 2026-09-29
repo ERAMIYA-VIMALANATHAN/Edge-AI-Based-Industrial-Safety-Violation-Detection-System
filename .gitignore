@@ -1,49 +1,75 @@
-# See https://docs.github.com/en/get-started/getting-started-with-git/ignoring-files for more about ignoring files.
-
-# compiled output
-dist
-tmp
-out-tsc
+# ── Node ──────────────────────────────────────────────────────────────────
+node_modules/
+dist/
+tmp/
+out-tsc/
 *.tsbuildinfo
 .expo
 .expo-shared
 
-# dependencies
-node_modules
+# ── Python / ML ───────────────────────────────────────────────────────────
+venv/
+__pycache__/
+*.py[cod]
+*.pyo
+*.pyd
+.Python
+*.egg-info/
+*.egg
+.eggs/
 
-# IDEs and editors
-/.idea
-.project
-.classpath
-.c9/
-*.launch
-.settings/
-*.sublime-workspace
+# Model outputs (large binary files — commit only metadata.json)
+model_output/*.pth
+model_output/*.pt
+model_output/*.onnx
+model_output/ppe_classifier_savedmodel/
+model_output/ppe_classifier_tfjs/
+model_output/best_head.pth
+model_output/best_fine.pth
 
-# IDE - VSCode
+# Keep metadata and logs in git
+!model_output/metadata.json
+!model_output/training_log*.csv
+
+# ── Environment ───────────────────────────────────────────────────────────
+.env
+.env.local
+.env.*.local
+.env.production
+
+# ── IDEs ──────────────────────────────────────────────────────────────────
 .vscode/*
 !.vscode/settings.json
 !.vscode/tasks.json
 !.vscode/launch.json
 !.vscode/extensions.json
+.idea/
+*.sublime-workspace
+.project
+.classpath
+.c9/
+*.launch
+.settings/
 
-# misc
-/.sass-cache
-/connect.lock
-/coverage
-/libpeerconnection.log
-npm-debug.log
-yarn-error.log
-testem.log
-/typings
-
-# System Files
+# ── OS ────────────────────────────────────────────────────────────────────
 .DS_Store
 Thumbs.db
+desktop.ini
 
-.cursor/rules/nx-rules.mdc
-.github/instructions/nx.instructions.md
+# ── Logs ──────────────────────────────────────────────────────────────────
+npm-debug.log*
+yarn-error.log*
+*.log
 
-# Replit
+# ── Misc ──────────────────────────────────────────────────────────────────
+coverage/
+.sass-cache/
+/connect.lock
+/libpeerconnection.log
+/typings
 .cache/
 .local/
+
+# ── Replit / Cursor ───────────────────────────────────────────────────────
+.cursor/rules/nx-rules.mdc
+.github/instructions/nx.instructions.md
