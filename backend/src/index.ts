@@ -1,3 +1,8 @@
+import { config } from "dotenv";
+import { resolve } from "path";
+// Load .env from project root (two levels up from backend/src/)
+config({ path: resolve(__dirname, "../../.env") });
+
 import http from "http";
 import app from "./app";
 import { logger } from "./lib/logger";

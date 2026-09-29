@@ -6,6 +6,7 @@ import {
   useGetLiveSensorData,
   useListWorkers,
   LiveCameraFeed,
+  SensorReading,
   getGetDashboardSummaryQueryKey,
   getGetLiveFeedQueryKey,
   getGetActiveAlertsQueryKey,
@@ -22,7 +23,7 @@ import { format } from "date-fns";
 import { useCameraMedia } from "../context/camera-video-context";
 import { useLocalWarningLogs } from "../context/local-warning-logs-context";
 import { useNotifications } from "../context/notification-context";
-import { detectPPE, drawDetections, type PersonDetection } from "../lib/ppe-detection";
+import { detectPPE, detectPPEFast, fetchModelResultsBatch, drawDetections, type PersonDetection } from "../lib/ppe-detection";
 import { getDetectionModel } from "../lib/detection-model";
 import { Dialog, DialogContent } from "@/components/ui/dialog";
 
@@ -71,10 +72,13 @@ function VideoDetectionFeed({
   const [dims,   setDims]     = useState({ w: 640, h: 360 });
   const [boxes,  setBoxes]    = useState<PersonDetection[]>([]);
 
+  const workerRefsRef = useRef(workerRefs);
+  useEffect(() => { workerRefsRef.current = workerRefs; }, [workerRefs]);
+
   useEffect(() => {
     activeRef.current = true;
     setStatus("loading");
-    let tid: ReturnType<typeof setTimeout>;
+    const tidRef = { current: undefined as ReturnType<typeof setTimeout> | undefined };
 
     getDetectionModel()
       .then(() => {
@@ -87,7 +91,7 @@ function VideoDetectionFeed({
           const canvas = canvasRef.current;
           if (video && canvas && !video.paused && !video.ended && video.readyState >= 2) {
             try {
-              const dets = await detectPPE(video, workerRefs);
+              const dets = await detectPPE(video, workerRefsRef.current);
               if (!activeRef.current) return;
               const ctx = canvas.getContext("2d");
               if (ctx) drawDetections(ctx, dets, canvas.width, canvas.height);
@@ -99,13 +103,13 @@ function VideoDetectionFeed({
               }
             } catch { /* frame error */ }
           }
-          if (activeRef.current) tid = setTimeout(loop, 600);
+          if (activeRef.current) tidRef.current = setTimeout(loop, 600);
         }
         loop();
       })
       .catch(() => setStatus("error"));
 
-    return () => { activeRef.current = false; clearTimeout(tid); };
+    return () => { activeRef.current = false; clearTimeout(tidRef.current); };
   // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [videoUrl]);
 
@@ -294,17 +298,49 @@ function PhotoFeed({ feed, photoUrl, detections }: { feed: LiveCameraFeed; photo
 
 // ─── Go Live Camera ────────────────────────────────────────────────────────
 
-function GoLiveCamera({ camName, onClose }: { camName: string; onClose: () => void }) {
-  const videoRef  = useRef<HTMLVideoElement>(null);
-  const canvasRef = useRef<HTMLCanvasElement>(null);
-  const activeRef = useRef(true);
-  const streamRef = useRef<MediaStream | null>(null);
-  const [status, setStatus] = useState<"requesting" | "live" | "error">("requesting");
-  const [dims,   setDims]   = useState({ w: 640, h: 480 });
-  const [boxes,  setBoxes]  = useState<PersonDetection[]>([]);
+function GoLiveCamera({
+  camName,
+  onClose,
+  sensors = [],
+  workerRefs = [],
+}: {
+  camName: string;
+  onClose: () => void;
+  sensors?: SensorReading[];
+  workerRefs?: { rfidId: string; name: string }[];
+}) {
+  const videoRef      = useRef<HTMLVideoElement>(null);
+  const canvasRef     = useRef<HTMLCanvasElement>(null);
+  const activeRef     = useRef(true);
+  const streamRef     = useRef<MediaStream | null>(null);
+  const fastTidRef    = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
+  const modelTidRef   = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
+  const wRefsRef      = useRef(workerRefs);
+  const modelCacheRef    = useRef<Array<{ wearing: boolean; confidence: number } | null>>([]);
+  const boxesRef         = useRef<PersonDetection[]>([]);
+  const modelRunningRef  = useRef(false); // prevents overlapping model loop iterations
+
+  const isSecureContext = window.isSecureContext ||
+    window.location.hostname === "localhost" ||
+    window.location.hostname === "127.0.0.1";
+
+  const [status,  setStatus]  = useState<"requesting" | "live" | "error" | "insecure">(
+    isSecureContext ? "requesting" : "insecure"
+  );
+  const [aiReady, setAiReady] = useState(false);
+  const [dims,    setDims]    = useState({ w: 640, h: 480 });
+  const [boxes,   setBoxes]   = useState<PersonDetection[]>([]);
+
+  useEffect(() => { wRefsRef.current = workerRefs; }, [workerRefs]);
 
   useEffect(() => {
+    if (!isSecureContext) return;
     activeRef.current = true;
+
+    if (!navigator.mediaDevices?.getUserMedia) {
+      setStatus("insecure");
+      return;
+    }
 
     navigator.mediaDevices
       .getUserMedia({ video: { width: 1280, height: 720 } })
@@ -317,84 +353,156 @@ function GoLiveCamera({ camName, onClose }: { camName: string; onClose: () => vo
           setDims({ w: video.videoWidth || 640, h: video.videoHeight || 480 });
           setStatus("live");
 
-          let tid: ReturnType<typeof setTimeout>;
-          async function loop() {
+          // ── Fast loop (500ms): COCO-SSD + colour + cached model ─────────
+          // Never waits for HTTP — draws boxes immediately every frame.
+          async function fastLoop() {
             if (!activeRef.current) return;
             const canvas = canvasRef.current;
             if (video && canvas && !video.paused && video.readyState >= 2) {
               try {
-                const dets = await detectPPE(video, []);
+                const dets = await detectPPEFast(video, wRefsRef.current, modelCacheRef.current);
                 if (!activeRef.current) return;
                 const ctx = canvas.getContext("2d");
                 if (ctx) drawDetections(ctx, dets, canvas.width, canvas.height);
+                boxesRef.current = dets;
                 setBoxes(dets);
               } catch { /* frame skip */ }
             }
-            if (activeRef.current) tid = setTimeout(loop, 600);
+            if (activeRef.current) fastTidRef.current = setTimeout(fastLoop, 500);
+          }
+
+          // ── Model loop (2000ms): batch inference → updates cache ────────
+          // Runs in background, never blocks the fast loop.
+          // modelRunningRef guards against overlapping iterations on slow CPU.
+          async function modelLoop() {
+            if (!activeRef.current) return;
+            if (!modelRunningRef.current) {
+              modelRunningRef.current = true;
+              const current = boxesRef.current;
+              if (current.length > 0 && video && video.readyState >= 2) {
+                try {
+                  const results = await fetchModelResultsBatch(video, current.map(b => b.bbox));
+                  if (activeRef.current) modelCacheRef.current = results;
+                } catch { /* skip */ }
+              }
+              modelRunningRef.current = false;
+            }
+            if (activeRef.current) modelTidRef.current = setTimeout(modelLoop, 2000);
           }
 
           getDetectionModel()
-            .then(() => loop())
+            .then(() => {
+              setAiReady(true);
+              fastLoop();
+              modelLoop();
+            })
             .catch(() => setStatus("error"));
-
-          return () => clearTimeout(tid);
         };
       })
       .catch(() => setStatus("error"));
 
     return () => {
       activeRef.current = false;
+      clearTimeout(fastTidRef.current);
+      clearTimeout(modelTidRef.current);
       streamRef.current?.getTracks().forEach(t => t.stop());
     };
   }, []);
 
   const violations = boxes.filter(b => !b.hasHelmet || !b.hasVest);
-  const isViolating = violations.length > 0;
+  const noHelmet   = boxes.filter(b => !b.hasHelmet).length;
+  const noVest     = boxes.filter(b => !b.hasVest).length;
+  const compliant  = boxes.filter(b => b.hasHelmet && b.hasVest).length;
 
   return (
-    <div className="fixed inset-0 z-50 bg-black/85 backdrop-blur-sm flex items-center justify-center p-4">
-      <div className="bg-slate-900 border border-slate-800 rounded-xl w-full max-w-3xl overflow-hidden shadow-2xl">
-
-        {/* Header */}
-        <div className="flex items-center justify-between px-5 py-3 border-b border-slate-800 bg-slate-950">
-          <div className="flex items-center gap-3">
-            {status === "live" && (
-              <span className="w-2 h-2 rounded-full bg-red-500 animate-ping shrink-0" />
-            )}
-            <span className="text-sm font-mono font-bold text-white uppercase">
-              Live Detection — {camName}
+    <div className="fixed inset-0 z-50 bg-slate-950 flex flex-col">
+      {/* Header */}
+      <div className="flex items-center justify-between px-6 py-3 border-b border-slate-800 bg-slate-900 shrink-0">
+        <div className="flex items-center gap-3">
+          {status === "live" && (
+            <span className="relative flex h-3 w-3 shrink-0">
+              <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-red-400 opacity-75" />
+              <span className="relative inline-flex rounded-full h-3 w-3 bg-red-500" />
             </span>
-            {status === "live" && (
-              <span className="text-[9px] bg-green-500/20 text-green-400 border border-green-500/30 px-2 py-0.5 rounded font-mono uppercase">
-                Device Camera Active
-              </span>
-            )}
-          </div>
-          <div className="flex items-center gap-4">
-            {isViolating && (
-              <span className="text-[10px] bg-red-500/20 text-red-400 border border-red-500/30 px-2 py-0.5 rounded font-mono font-bold animate-pulse uppercase">
-                {violations.length} Violation{violations.length > 1 ? "s" : ""}
-              </span>
-            )}
-            <button onClick={onClose} className="text-slate-500 hover:text-white transition-colors">
-              <X size={18} />
-            </button>
-          </div>
+          )}
+          <span className="text-sm font-mono font-bold text-white uppercase tracking-wider">
+            Live Detection · {camName}
+          </span>
+          {status === "live" && (
+            <span className="text-[9px] bg-green-500/20 text-green-400 border border-green-500/30 px-2 py-0.5 rounded font-mono uppercase">
+              Device Camera Active
+            </span>
+          )}
+          {status === "requesting" && (
+            <span className="text-[9px] bg-amber-500/20 text-amber-400 border border-amber-500/30 px-2 py-0.5 rounded font-mono uppercase animate-pulse">
+              Requesting Access…
+            </span>
+          )}
         </div>
+        <button
+          onClick={onClose}
+          className="text-slate-400 hover:text-white transition-colors p-1.5 rounded hover:bg-slate-800"
+        >
+          <X size={20} />
+        </button>
+      </div>
 
-        {/* Video feed */}
-        <div className="relative bg-black" style={{ aspectRatio: "16/9" }}>
+      {/* Body */}
+      <div className="flex flex-1 overflow-hidden">
+        {/* Camera feed */}
+        <div className="flex-1 relative bg-black min-w-0">
           {status === "requesting" && (
             <div className="absolute inset-0 flex flex-col items-center justify-center text-slate-400 font-mono gap-3">
-              <Loader2 size={28} className="animate-spin text-amber-500" />
-              <span className="text-xs uppercase tracking-wider">Requesting camera access...</span>
+              <Loader2 size={36} className="animate-spin text-amber-500" />
+              <span className="text-sm uppercase tracking-wider">Requesting camera access…</span>
+              <span className="text-[10px] text-slate-600 uppercase tracking-widest">
+                Your browser will ask for permission
+              </span>
             </div>
           )}
           {status === "error" && (
             <div className="absolute inset-0 flex flex-col items-center justify-center text-red-400 font-mono gap-3">
-              <VideoOff size={28} />
-              <span className="text-xs uppercase tracking-wider">Camera access denied or unavailable</span>
-              <button onClick={onClose} className="text-xs text-slate-400 hover:text-white underline">Close</button>
+              <VideoOff size={36} />
+              <span className="text-sm uppercase tracking-wider">Camera access denied or unavailable</span>
+              <button
+                onClick={onClose}
+                className="mt-2 text-xs text-slate-400 hover:text-white uppercase tracking-wider border border-slate-700 px-4 py-2 rounded transition-colors"
+              >
+                Close
+              </button>
+            </div>
+          )}
+          {status === "insecure" && (
+            <div className="absolute inset-0 flex flex-col items-center justify-center font-mono gap-4 px-8 text-center">
+              <div className="w-14 h-14 rounded-full bg-amber-500/10 border border-amber-500/30 flex items-center justify-center">
+                <VideoOff size={28} className="text-amber-500" />
+              </div>
+              <div>
+                <p className="text-amber-400 font-bold uppercase tracking-wider mb-2">
+                  Camera Blocked — HTTP Not Allowed
+                </p>
+                <p className="text-slate-400 text-xs leading-relaxed">
+                  Browsers block camera access on plain <span className="text-amber-400 font-bold">HTTP</span>.
+                  Go Live only works on <span className="text-green-400 font-bold">HTTPS</span> or <span className="text-green-400 font-bold">localhost</span>.
+                </p>
+              </div>
+              <div className="bg-slate-900 border border-slate-700 rounded-lg p-4 text-left text-xs text-slate-400 space-y-2 max-w-sm w-full">
+                <p className="text-slate-300 font-bold uppercase tracking-widest text-[9px] mb-3">Fix Options</p>
+                <p>
+                  <span className="text-amber-400 font-bold">Option 1 (Easy):</span>{" "}
+                  Run <span className="text-green-400 font-mono bg-slate-800 px-1 rounded">npx ngrok http 3000</span> on the host PC — share the <span className="text-green-400">https://</span> ngrok URL instead.
+                </p>
+                <p>
+                  <span className="text-amber-400 font-bold">Option 2:</span>{" "}
+                  Use Go Live only from <span className="text-green-400 font-mono bg-slate-800 px-1 rounded">localhost:3000</span> on the host machine.
+                </p>
+              </div>
+              <button
+                onClick={onClose}
+                className="text-xs text-slate-500 hover:text-white uppercase tracking-wider transition-colors"
+              >
+                Close
+              </button>
             </div>
           )}
           <video
@@ -408,25 +516,220 @@ function GoLiveCamera({ camName, onClose }: { camName: string; onClose: () => vo
             width={dims.w} height={dims.h}
             className="absolute inset-0 w-full h-full object-contain pointer-events-none"
           />
+          {/* Bottom overlay badges */}
+          {status === "live" && (
+            <div className="absolute bottom-4 left-4 flex gap-2 pointer-events-none flex-wrap">
+              <span className="text-[10px] bg-slate-900/90 text-slate-300 px-2.5 py-1 rounded font-mono border border-slate-700">
+                {boxes.length} PERSON{boxes.length !== 1 ? "S" : ""} DETECTED
+              </span>
+              {violations.length > 0 && (
+                <span className="text-[10px] bg-red-500/90 text-white px-2.5 py-1 rounded font-mono font-bold animate-pulse">
+                  {violations.length} PPE VIOLATION{violations.length > 1 ? "S" : ""}
+                </span>
+              )}
+              {violations.length === 0 && boxes.length > 0 && (
+                <span className="text-[10px] bg-green-600/90 text-white px-2.5 py-1 rounded font-mono font-bold">
+                  ALL PPE COMPLIANT ✓
+                </span>
+              )}
+            </div>
+          )}
         </div>
 
-        {/* Status bar */}
-        {status === "live" && (
-          <div className="px-5 py-2.5 bg-slate-950 border-t border-slate-800 flex items-center justify-between">
-            <div className="flex items-center gap-4 text-xs font-mono text-slate-400">
-              <span>{boxes.length} person{boxes.length !== 1 ? "s" : ""} detected</span>
-              <span className={`font-bold ${isViolating ? "text-red-400" : "text-green-400"}`}>
-                {isViolating
-                  ? `${violations.length} PPE Violation${violations.length > 1 ? "s" : ""}`
-                  : "All PPE Compliant ✓"}
-              </span>
+        {/* Right sidebar */}
+        <div className="w-72 xl:w-80 shrink-0 border-l border-slate-800 bg-slate-900 overflow-y-auto flex flex-col custom-scrollbar">
+
+          {/* Detection Stats */}
+          <div className="p-4 border-b border-slate-800">
+            <div className="flex items-center justify-between mb-3">
+              <div className="text-[9px] font-mono uppercase tracking-widest text-slate-500">
+                Live Detection Stats
+              </div>
+              {status === "live" && !aiReady && (
+                <span className="flex items-center gap-1 text-[9px] text-amber-400 font-mono uppercase animate-pulse">
+                  <Loader2 size={9} className="animate-spin" /> AI Loading…
+                </span>
+              )}
+              {status === "live" && aiReady && (
+                <span className="text-[9px] text-green-400 font-mono uppercase">AI Active</span>
+              )}
             </div>
-            <span className="text-[9px] text-slate-600 font-mono uppercase">
-              TF.js COCO-SSD + Color Analysis
-            </span>
+
+            {!aiReady && status === "live" ? (
+              <div className="bg-slate-950 border border-slate-800 rounded p-4 text-center space-y-2">
+                <Loader2 size={20} className="animate-spin text-amber-500 mx-auto" />
+                <p className="text-[10px] font-mono text-slate-500 uppercase tracking-wider">
+                  Loading TF.js model…
+                </p>
+                <p className="text-[9px] font-mono text-slate-600">First load may take 10–30s</p>
+              </div>
+            ) : (
+            <div className="grid grid-cols-2 gap-2">
+              <div className="bg-slate-950 border border-slate-800 rounded p-3 text-center">
+                <div className="text-3xl font-mono font-bold text-white">{boxes.length}</div>
+                <div className="text-[9px] text-slate-500 uppercase tracking-widest mt-1">Persons</div>
+              </div>
+              <div className={`bg-slate-950 border rounded p-3 text-center transition-colors ${
+                compliant === boxes.length && boxes.length > 0
+                  ? "border-green-500/40"
+                  : "border-slate-800"
+              }`}>
+                <div className={`text-3xl font-mono font-bold transition-colors ${
+                  compliant === boxes.length && boxes.length > 0 ? "text-green-400" : "text-slate-500"
+                }`}>{compliant}</div>
+                <div className="text-[9px] text-slate-500 uppercase tracking-widest mt-1">Compliant</div>
+              </div>
+              <div className={`bg-slate-950 border rounded p-3 text-center transition-colors ${
+                noHelmet > 0 ? "border-red-500/40 bg-red-500/5" : "border-slate-800"
+              }`}>
+                <div className={`text-3xl font-mono font-bold transition-colors ${
+                  noHelmet > 0 ? "text-red-400" : "text-slate-500"
+                }`}>{noHelmet}</div>
+                <div className="text-[9px] text-slate-500 uppercase tracking-widest mt-1">No Helmet</div>
+              </div>
+              <div className={`bg-slate-950 border rounded p-3 text-center transition-colors ${
+                noVest > 0 ? "border-red-500/40 bg-red-500/5" : "border-slate-800"
+              }`}>
+                <div className={`text-3xl font-mono font-bold transition-colors ${
+                  noVest > 0 ? "text-red-400" : "text-slate-500"
+                }`}>{noVest}</div>
+                <div className="text-[9px] text-slate-500 uppercase tracking-widest mt-1">No Vest</div>
+              </div>
+            </div>
+            )}
+            {aiReady && boxes.length === 0 && (
+              <p className="text-[9px] font-mono text-slate-600 text-center mt-3 uppercase tracking-wider">
+                Step back — full body view improves detection
+              </p>
+            )}
           </div>
-        )}
+
+          {/* Per-person list */}
+          {boxes.length > 0 && (
+            <div className="p-4 border-b border-slate-800">
+              <div className="text-[9px] font-mono uppercase tracking-widest text-slate-500 mb-3">
+                Detected Persons
+              </div>
+              <div className="space-y-2">
+                {boxes.map((b, i) => {
+                  const ok = b.hasHelmet && b.hasVest;
+                  return (
+                    <div
+                      key={i}
+                      className={`text-[10px] font-mono rounded p-2.5 border ${
+                        ok ? "bg-green-500/5 border-green-500/20" : "bg-red-500/5 border-red-500/30"
+                      }`}
+                    >
+                      <div className="flex items-center justify-between mb-1">
+                        <span className="text-white font-bold truncate max-w-[110px]">{b.assignedName}</span>
+                        <span className={`text-[9px] px-1.5 py-0.5 rounded font-bold shrink-0 ${
+                          ok ? "bg-green-500/20 text-green-400" : "bg-red-500/20 text-red-400 animate-pulse"
+                        }`}>
+                          {ok ? "OK" : "VIOLATION"}
+                        </span>
+                      </div>
+                      <div className="text-slate-500 mb-1.5 text-[9px]">{b.assignedRfid}</div>
+                      <div className="flex gap-2">
+                        <span className={`text-[9px] px-1.5 py-0.5 rounded font-bold ${
+                          b.hasHelmet ? "bg-green-500/10 text-green-400" : "bg-red-500/10 text-red-400"
+                        }`}>
+                          H:{b.hasHelmet ? "✓" : "✗"} {b.helmetConf}%
+                        </span>
+                        <span className={`text-[9px] px-1.5 py-0.5 rounded font-bold ${
+                          b.hasVest ? "bg-green-500/10 text-green-400" : "bg-red-500/10 text-red-400"
+                        }`}>
+                          V:{b.hasVest ? "✓" : "✗"} {b.vestConf}%
+                        </span>
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            </div>
+          )}
+
+          {/* Sensor Telemetry */}
+          <div className="p-4 flex-1">
+            <div className="text-[9px] font-mono uppercase tracking-widest text-slate-500 mb-3">
+              Sensor Telemetry
+            </div>
+            {sensors.length === 0 ? (
+              <div className="space-y-2">
+                {["Temperature", "Gas Level", "Humidity", "CO₂"].map(name => (
+                  <div key={name} className="bg-slate-950 border border-slate-800 rounded p-3">
+                    <div className="flex items-center justify-between mb-1">
+                      <span className="text-[10px] font-mono text-slate-500 uppercase tracking-wider">{name}</span>
+                      <span className="w-1.5 h-1.5 rounded-full bg-slate-700" />
+                    </div>
+                    <div className="text-2xl font-mono font-bold text-slate-700">—</div>
+                    <div className="text-[9px] text-slate-700 font-mono uppercase mt-0.5">No data</div>
+                  </div>
+                ))}
+              </div>
+            ) : (
+              <div className="space-y-2">
+                {sensors.slice(0, 4).map(sensor => {
+                  const isCrit = sensor.status === "critical";
+                  const isWarn = sensor.status === "warning";
+                  const colorCls = isCrit ? "text-red-400" : isWarn ? "text-amber-400" : "text-green-400";
+                  const borderCls = isCrit
+                    ? "border-red-500/30 bg-red-500/5"
+                    : isWarn ? "border-amber-500/30 bg-amber-500/5"
+                    : "border-green-500/20 bg-green-500/5";
+                  const dotCls = isCrit ? "bg-red-500 animate-pulse" : isWarn ? "bg-amber-500" : "bg-green-500";
+                  const Icon = SENSOR_ICONS[sensor.type] || Activity;
+                  return (
+                    <div key={sensor.sensorId} className={`rounded p-3 border bg-slate-950 ${borderCls}`}>
+                      <div className="flex items-center justify-between mb-1.5">
+                        <div className="flex items-center gap-1.5">
+                          <Icon size={12} className={colorCls} />
+                          <span className="text-[10px] font-mono text-slate-400 uppercase tracking-wider truncate">
+                            {sensor.name}
+                          </span>
+                        </div>
+                        <span className={`w-1.5 h-1.5 rounded-full shrink-0 ${dotCls}`} />
+                      </div>
+                      <div className={`text-2xl font-mono font-bold ${colorCls}`}>
+                        {sensor.value.toFixed(1)}
+                        <span className="text-xs ml-0.5 text-slate-500">{sensor.unit}</span>
+                      </div>
+                      <div className={`text-[9px] font-mono font-bold uppercase mt-0.5 ${colorCls}`}>
+                        {sensor.status}
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+          </div>
+        </div>
       </div>
+
+      {/* Status bar */}
+      {status === "live" && (
+        <div className="px-6 py-2.5 bg-slate-950 border-t border-slate-800 flex items-center justify-between shrink-0">
+          <div className="flex items-center gap-5 text-xs font-mono text-slate-400">
+            {!aiReady ? (
+              <span className="flex items-center gap-2 text-amber-400 animate-pulse">
+                <Loader2 size={11} className="animate-spin" />
+                Loading AI model — detection will start shortly…
+              </span>
+            ) : (
+              <>
+                <span>{boxes.length} person{boxes.length !== 1 ? "s" : ""} in frame</span>
+                <span className={`font-bold ${violations.length > 0 ? "text-red-400" : boxes.length > 0 ? "text-green-400" : "text-slate-500"}`}>
+                  {violations.length > 0
+                    ? `${violations.length} PPE violation${violations.length > 1 ? "s" : ""} detected`
+                    : boxes.length > 0 ? "All PPE compliant ✓" : "No persons detected — ensure full body is visible"}
+                </span>
+              </>
+            )}
+          </div>
+          <span className="text-[9px] text-slate-600 font-mono uppercase tracking-wider">
+            TF.js · COCO-SSD · minScore 0.10
+          </span>
+        </div>
+      )}
     </div>
   );
 }
@@ -632,6 +935,8 @@ export default function Dashboard() {
         <GoLiveCamera
           camName={liveCamera.name}
           onClose={() => setLiveCamera(null)}
+          sensors={sensors || []}
+          workerRefs={workerRefs}
         />
       )}
 

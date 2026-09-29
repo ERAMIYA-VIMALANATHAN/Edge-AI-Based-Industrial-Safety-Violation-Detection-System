@@ -3,6 +3,7 @@ import { IncomingMessage } from "http";
 import { Server } from "http";
 import { logger } from "./logger";
 import { generateLiveFeed, getLiveSensorReadings, alerts } from "./mock-data";
+import { getSession } from "./sessions";
 
 let wss: WebSocketServer | null = null;
 
@@ -19,8 +20,19 @@ function broadcast(data: unknown) {
 export function setupWebSocket(server: Server): void {
   wss = new WebSocketServer({ server, path: "/ws" });
 
-  wss.on("connection", (ws: WebSocket, _req: IncomingMessage) => {
-    logger.info("WebSocket client connected");
+  wss.on("connection", (ws: WebSocket, req: IncomingMessage) => {
+    // Validate session token from query string: /ws?token=<token>
+    const rawUrl  = req.url ?? "";
+    const token   = new URL(rawUrl, "ws://x").searchParams.get("token") ?? "";
+    const session = getSession(token);
+
+    if (!session) {
+      ws.close(4001, "Unauthorized — invalid or expired token");
+      logger.warn("WebSocket rejected: invalid token");
+      return;
+    }
+
+    logger.info({ user: session.username }, "WebSocket client connected");
 
     // Send initial state immediately
     ws.send(JSON.stringify({ type: "live_feed", data: generateLiveFeed() }));

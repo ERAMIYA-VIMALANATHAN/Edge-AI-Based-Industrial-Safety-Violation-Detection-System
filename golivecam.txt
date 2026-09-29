@@ -1,0 +1,253 @@
+================================================================================
+  GO LIVE CAMERA — FEATURE REPORT
+  Project: Industrial Safety Violation Detection System
+  Component: GoLiveCamera  |  File: frontend/src/pages/dashboard.tsx
+  Last Updated: 2026-09-29  (v2 — major redesign and optimisation)
+================================================================================
+
+
+--------------------------------------------------------------------------------
+1. FEATURE OVERVIEW
+--------------------------------------------------------------------------------
+
+GoLiveCamera activates the device's physical camera (webcam/USB/laptop) from
+the browser, streams the video feed, and runs AI-powered PPE analysis.
+
+Triggered by the "Go Live" button on each camera card in the Dashboard.
+
+Capabilities (v2):
+  - Browser permission prompt for device camera access
+  - Full-screen expanded panel (fixed inset-0, replaces view)
+  - THREE bounding boxes per detected person (person + helmet + vest)
+  - Adaptive colour cluster detection (tight boxes around actual PPE pixels)
+  - MobileNetV2 batch inference every 2s (combined with colour results)
+  - AI model loading indicator ("Loading TF.js model…" → "AI Active")
+  - Live stats sidebar: Persons / Compliant / No Helmet / No Vest
+  - Per-person detection list (name, RFID, H/V confidence %)
+  - Sensor telemetry tiles: Temperature, Gas, Humidity, CO2
+  - Status bar: frame count + compliance summary
+  - Insecure context detection (HTTP → shows fix instructions)
+  - Proper cleanup: stream stops, all timers cleared on close
+
+
+--------------------------------------------------------------------------------
+2. USER FLOW (v2)
+--------------------------------------------------------------------------------
+
+Step 1 — Click "Go Live" on any camera card in the Dashboard.
+
+Step 2 — Status: "Requesting Access…"
+  Browser shows native camera permission dialog.
+  Panel: spinner + "Your browser will ask for permission".
+  All stats = 0. Sensor tiles show live data from dashboard sensors.
+
+  If HTTP (non-secure context):
+    "insecure" status shown immediately.
+    Panel explains: camera blocked on HTTP, shows ngrok and localhost options.
+    No camera request made.
+
+Step 3 — Permission granted → video stream starts.
+  Sidebar shows "Loading TF.js model…" spinner while COCO-SSD downloads.
+  Status bar: "Loading AI model — detection will start shortly…" (amber)
+
+Step 4 — Model loaded → "AI Active" badge appears (green).
+  FAST LOOP (500ms) starts → detects persons → draws 3 boxes per person.
+  MODEL LOOP (2000ms) starts → batch inference → updates confidence.
+  Stats update in real time.
+
+  If 0 persons detected after model ready:
+    "Step back — full body view improves detection" hint shown.
+
+Step 5 — LIVE (ongoing):
+  Box 1 (Person)  : YOLO-corner outline, white=OK / amber=violation
+  Box 2 (Helmet)  : Green solid ✓ or red dashed ✗ + tight cluster bbox
+  Box 3 (Vest)    : Green solid ✓ or red dashed ✗ + tight cluster bbox
+  Stats sidebar   : updates every 500ms from fast loop
+  Model sidebar   : confidence % enriched every 2s from model loop
+  Sensors         : temperature, gas, humidity, CO2 from live API (5s refresh)
+
+Step 6 — User closes (X button):
+  activeRef = false → both loops stop.
+  clearTimeout(fastTidRef) + clearTimeout(modelTidRef)
+  MediaStream.getTracks().forEach(t => t.stop()) → camera LED turns off.
+  All state resets for next open.
+
+
+--------------------------------------------------------------------------------
+3. COMPONENT INTERFACE (Props)
+--------------------------------------------------------------------------------
+
+  prop          type                                    default
+  ─────────────────────────────────────────────────────────────
+  camName       string                                  required
+  onClose       () => void                              required
+  sensors       SensorReading[]                         []
+  workerRefs    { rfidId: string; name: string }[]      []
+
+
+--------------------------------------------------------------------------------
+4. LAYOUT STRUCTURE
+--------------------------------------------------------------------------------
+
+  ┌─────────────────────────────────────────────────────────────────────────┐
+  │  HEADER:  [● LIVE] Live Detection · {camName}  [Device Active]  [X]    │
+  ├──────────────────────────────────┬──────────────────────────────────────┤
+  │                                  │  DETECTION STATS                     │
+  │                                  │  ┌─────────┬──────────┐             │
+  │                                  │  │ Persons │ Compliant│             │
+  │                                  │  ├─────────┼──────────┤             │
+  │      LIVE VIDEO FEED             │  │No Helmet│  No Vest │             │
+  │      (flex-1, full height)       │  └─────────┴──────────┘             │
+  │                                  │  (loading spinner while AI loads)    │
+  │  THREE BOXES per person:         │                                      │
+  │  ┌─ Person (white/amber) ──┐     │  PER-PERSON LIST                    │
+  │  │ ┌─ Helmet ─┐ name[%]   │     │  • ♂ James Carter  RFID-101         │
+  │  │ │ H:✓ 87% │            │     │    H:✓ 87%  V:✓ 91%   OK           │
+  │  │ └──────────┘            │     │  • ♂ Omar Hassan  RFID-105          │
+  │  │ ┌─ Vest ───┐            │     │    H:✗ 23%  V:✗ 15%  VIOLATION     │
+  │  │ │ V:✓ 91% │            │     │                                      │
+  │  │ └──────────┘            │     │  SENSOR TELEMETRY                   │
+  │  └─────────────────────────┘     │  • Temperature  41.7 °C  WARNING    │
+  │                                  │  • Gas Level    18.1 ppm SAFE       │
+  │  [0 PERSONS] [N VIOLATIONS]      │  • Humidity     65.0 %   SAFE       │
+  │                                  │  • CO2          412 ppm  SAFE       │
+  ├──────────────────────────────────┴──────────────────────────────────────┤
+  │  STATUS: 2 persons in frame | 1 PPE violation detected                  │
+  └─────────────────────────────────────────────────────────────────────────┘
+
+
+--------------------------------------------------------------------------------
+5. TWO-LOOP DETECTION ARCHITECTURE (v2)
+--------------------------------------------------------------------------------
+
+PROBLEM (v1):
+  Single loop every 600ms.
+  Loop waited for detectPPE() which internally called model HTTP.
+  Model inference = 100–400ms → total cycle = 700–1000ms → ~1 FPS.
+  Visible lag: boxes updated slowly, stats felt unresponsive.
+
+SOLUTION (v2 — two independent loops):
+
+  FAST LOOP (500ms):
+    async function fastLoop() {
+      dets = await detectPPEFast(video, workers, modelCacheRef.current)
+      drawDetections(ctx, dets, w, h)
+      boxesRef.current = dets
+      setBoxes(dets)
+      fastTidRef.current = setTimeout(fastLoop, 500)
+    }
+    → Never waits for HTTP
+    → Uses last cached model results (from modelCacheRef)
+    → Always draws at ~2 FPS
+
+  MODEL LOOP (2000ms):
+    async function modelLoop() {
+      current = boxesRef.current
+      results = await fetchModelResultsBatch(video, current.map(b => b.bbox))
+      modelCacheRef.current = results
+      modelTidRef.current = setTimeout(modelLoop, 2000)
+    }
+    → All persons in ONE batch HTTP request
+    → Updates cache in background
+    → Fast loop picks up next cycle
+
+  RESULT:
+    Visual FPS   : ~2 FPS (500ms, smooth)
+    Model update : every 2s (transparent to user)
+    No lag       : boxes drawn immediately each cycle
+
+
+--------------------------------------------------------------------------------
+6. DETECTION DETAILS (Three-Box System)
+--------------------------------------------------------------------------------
+
+MODEL: TF.js COCO-SSD (lite_mobilenet_v2)
+  minScore = 0.10 for live camera (partial/chest-up views)
+  Frequency: 500ms fast loop
+
+ADAPTIVE COLOUR ANALYSIS per person:
+  findColorCluster(top 20% zone, isHelmetPixel)
+    → clusterCenterY must be < 0.65 (upper zone only)
+    → hitCount must be > 5% of zone area
+    → score must be > 0.06
+    → Returns TIGHT bbox around actual helmet-pixel cluster
+
+  findColorCluster(torso 18-78% zone, isVestPixel)
+    → hitCount must be > 6% of zone area
+    → score must be > 0.04
+    → Returns TIGHT bbox around actual vest-pixel cluster
+
+MOBILENETV2 BATCH (every 2s):
+  fetchModelResultsBatch(video, bboxes)
+  → Crops each person bbox to 224×224 JPEG
+  → Single POST /api/model-inference-batch
+  → combineWithModel() blends results with colour
+
+DRAWING (drawDetections):
+  Box 1 (Person): white if compliant, amber if violation. YOLO corners.
+    Top label: "♂/♀ WorkerName [personConf%]"
+    Inner label: "RFID-xxx"
+  Box 2 (Helmet): green solid ✓ or red dashed ✗
+    Tight around helmet cluster pixels (or full zone fallback if none)
+    Bottom label: "HELMET ✓ 87%" or "HELMET ✗ 23%"
+  Box 3 (Vest): green solid ✓ or red dashed ✗
+    Bottom label: "VEST ✓ 91%" or "VEST ✗ 15%"
+
+
+--------------------------------------------------------------------------------
+7. BUGS FIXED IN THIS COMPONENT
+--------------------------------------------------------------------------------
+
+  Bug 1 — Timer leak in detection loop (critical)
+    Old: clearTimeout(tid) returned from onloadedmetadata — never reached cleanup
+    Fix: tidRef → fastTidRef + modelTidRef refs, cleared in useEffect cleanup
+
+  Bug 2 — Stale workerRefs closure (critical)
+    Old: workerRefs captured once at mount, stale forever
+    Fix: wRefsRef.current updated via shallow effect
+
+  Bug 3 — No model loading indicator
+    Old: Camera live, model loading, stats show 0 — looks broken
+    Fix: aiReady state; spinner + "Loading TF.js model…" while false
+         "AI Active" badge when true; hint when 0 detections after ready
+
+  Bug 4 — Camera blocked on HTTP (LAN access)
+    Old: getUserMedia silently failed on http://IP:3000 — no error shown
+    Fix: isSecureContext check; "insecure" status with fix instructions;
+         Vite now serves HTTPS via @vitejs/plugin-basic-ssl
+
+  Bug 5 — Single bounding box per person (UX limitation)
+    Old: One red/green box — no way to know WHY person was flagged
+    Fix: Three boxes — person + helmet region + vest region, each labelled
+
+  Bug 6 — All persons detected at 0 (COCO-SSD threshold)
+    Old: model.detect(source) used default minScore=0.50 internally
+         Webcam partial views score 0.15–0.40 → all filtered before our code
+    Fix: model.detect(source, 20, 0.10) — explicit lower threshold
+
+  Bug 7 — Lag / slow bounding box updates
+    Old: 600ms loop waited for model HTTP → ~800–1000ms effective cycle
+    Fix: Two-loop architecture: 500ms fast (no HTTP) + 2000ms model (batch)
+
+  Bug 8 — Floating small modal (original design)
+    Old: Small max-w-3xl overlay, no stats, no sensors
+    Fix: Full-screen fixed layout, two-column with full sidebar
+
+
+--------------------------------------------------------------------------------
+8. RELATED FILES
+--------------------------------------------------------------------------------
+
+  frontend/src/pages/dashboard.tsx              GoLiveCamera component
+  frontend/src/lib/ppe-detection.ts             detectPPEFast, fetchModelResultsBatch
+  frontend/src/lib/detection-model.ts           COCO-SSD singleton loader
+  frontend/src/hooks/use-websocket.ts           WebSocket (fixed reconnect leak)
+  frontend/src/context/notification-context.tsx Violation notification panel
+  frontend/src/context/local-warning-logs-context.tsx Audit trail logs
+  inference_server.py                           Python model server
+  backend/src/routes/inference.ts               Node proxy (single + batch)
+
+
+================================================================================
+  END OF REPORT
+================================================================================

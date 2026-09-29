@@ -17,7 +17,11 @@ export function ProtectedRoute({ children }: { children: React.ReactNode }) {
   }
 
   if (!token) {
-    return null;
+    return (
+      <div className="min-h-screen w-full flex items-center justify-center bg-slate-950 text-slate-400 font-mono text-sm uppercase tracking-widest animate-pulse">
+        Redirecting to login…
+      </div>
+    );
   }
 
   return <>{children}</>;

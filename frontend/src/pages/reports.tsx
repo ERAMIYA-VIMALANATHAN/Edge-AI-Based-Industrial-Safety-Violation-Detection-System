@@ -6,6 +6,7 @@ import {
   useGetComplianceTrend
 } from "@workspace/api-client-react";
 import { Activity, Download, PieChart as PieChartIcon } from "lucide-react";
+import { toast } from "sonner";
 import { 
   LineChart, Line, XAxis, YAxis, CartesianGrid, Tooltip as RechartsTooltip, Legend, ResponsiveContainer,
   BarChart, Bar, PieChart, Pie, Cell
@@ -20,6 +21,35 @@ export default function Reports() {
   const { data: trend } = useGetComplianceTrend({ period });
 
   const PIE_COLORS = ['#f59e0b', '#ef4444', '#3b82f6', '#8b5cf6', '#10b981'];
+
+  const handleExportCSV = () => {
+    if (!workerViolations || workerViolations.length === 0) {
+      toast.warning("No violation data to export for this period");
+      return;
+    }
+    const rows: (string | number)[][] = [
+      ["Worker Name", "RFID", "Total Violations", "Compliance Rate (%)"],
+      ...workerViolations.map(wv => [wv.workerName, wv.rfidId, wv.violations, wv.complianceRate]),
+    ];
+    if (summary) {
+      rows.unshift(
+        [`Report Period: ${period}`, "", "", ""],
+        [`Overall Compliance: ${summary.overallCompliance}%`, `Total Violations: ${summary.totalViolations}`, "", ""],
+        [],
+      );
+    }
+    const csv = rows.map(r => r.map(v => `"${v}"`).join(",")).join("\n");
+    const blob = new Blob([csv], { type: "text/csv;charset=utf-8;" });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = `safety_report_${period}_${new Date().toISOString().slice(0, 10)}.csv`;
+    document.body.appendChild(a);
+    a.click();
+    document.body.removeChild(a);
+    URL.revokeObjectURL(url);
+    toast.success("Report exported successfully");
+  };
 
   return (
     <div className="p-6 max-w-[1600px] mx-auto space-y-6">
@@ -41,7 +71,7 @@ export default function Reports() {
             <option value="weekly">Last 7 Days</option>
             <option value="monthly">Last 30 Days</option>
           </select>
-          <button className="flex items-center gap-2 bg-slate-800 hover:bg-slate-700 text-white py-1.5 px-3 rounded text-xs uppercase tracking-wider font-mono transition-colors">
+          <button onClick={handleExportCSV} className="flex items-center gap-2 bg-slate-800 hover:bg-slate-700 text-white py-1.5 px-3 rounded text-xs uppercase tracking-wider font-mono transition-colors">
             <Download size={14} /> Export CSV
           </button>
         </div>

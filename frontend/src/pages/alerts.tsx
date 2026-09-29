@@ -34,7 +34,7 @@ export default function Alerts() {
       onSuccess: () => {
         toast.success("Alert acknowledged");
         queryClient.invalidateQueries({ queryKey: getListAlertsQueryKey() });
-        if (selectedAlertId === id) queryClient.invalidateQueries({ queryKey: ['getAlert', id] } as any);
+        if (selectedAlertId === id) queryClient.invalidateQueries({ queryKey: getGetAlertQueryKey(id) });
       }
     });
   };

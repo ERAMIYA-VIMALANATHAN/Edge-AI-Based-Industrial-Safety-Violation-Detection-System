@@ -1,5 +1,26 @@
 import { Router, type IRouter } from "express";
+import { z } from "zod";
 import { zones, type SafetyZone } from "../lib/mock-data";
+import { validateBody } from "../middleware/validate";
+import { requireRole } from "../middleware/rbac";
+
+const PolygonPoint = z.object({ x: z.number(), y: z.number() });
+
+const ZoneCreateSchema = z.object({
+  name:        z.string().min(1).max(100),
+  cameraId:    z.string().min(1),
+  zoneType:    z.enum(["hazard", "safe", "restricted"]),
+  polygon:     z.array(PolygonPoint).min(3),
+  requiredPPE: z.object({
+    hasHelmet: z.boolean(),
+    hasVest:   z.boolean(),
+    hasMask:   z.boolean(),
+  }),
+  color:       z.string().regex(/^#[0-9a-fA-F]{6}$/).optional(),
+  description: z.string().max(500).optional(),
+});
+
+const ZoneUpdateSchema = ZoneCreateSchema.partial();
 
 const router: IRouter = Router();
 
@@ -7,12 +28,8 @@ router.get("/zones", async (_req, res): Promise<void> => {
   res.json(zones);
 });
 
-router.post("/zones", async (req, res): Promise<void> => {
-  const { name, cameraId, zoneType, polygon, requiredPPE, color, description } = req.body ?? {};
-  if (!name || !cameraId || !zoneType || !polygon || !requiredPPE) {
-    res.status(400).json({ error: "Missing required fields" });
-    return;
-  }
+router.post("/zones", requireRole("supervisor"), validateBody(ZoneCreateSchema), async (req, res): Promise<void> => {
+  const { name, cameraId, zoneType, polygon, requiredPPE, color, description } = req.body;
   const zone: SafetyZone = {
     id: `z${Date.now()}`,
     name,
@@ -37,7 +54,7 @@ router.get("/zones/:id", async (req, res): Promise<void> => {
   res.json(zone);
 });
 
-router.patch("/zones/:id", async (req, res): Promise<void> => {
+router.patch("/zones/:id", requireRole("supervisor"), validateBody(ZoneUpdateSchema), async (req, res): Promise<void> => {
   const raw = Array.isArray(req.params.id) ? req.params.id[0] : req.params.id;
   const idx = zones.findIndex(z => z.id === raw);
   if (idx === -1) {
@@ -54,7 +71,7 @@ router.patch("/zones/:id", async (req, res): Promise<void> => {
   res.json(zones[idx]);
 });
 
-router.delete("/zones/:id", async (req, res): Promise<void> => {
+router.delete("/zones/:id", requireRole("supervisor"), async (req, res): Promise<void> => {
   const raw = Array.isArray(req.params.id) ? req.params.id[0] : req.params.id;
   const idx = zones.findIndex(z => z.id === raw);
   if (idx === -1) {

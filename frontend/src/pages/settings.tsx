@@ -1,5 +1,5 @@
 import React, { useEffect } from "react";
-import { useGetSettings, useUpdateSettings, SystemSettingsUpdate } from "@workspace/api-client-react";
+import { useGetSettings, useUpdateSettings, SystemSettingsUpdate, getGetSettingsQueryKey } from "@workspace/api-client-react";
 import { useForm } from "react-hook-form";
 import { zodResolver } from "@hookform/resolvers/zod";
 import * as z from "zod";
@@ -54,7 +54,7 @@ export default function Settings() {
     updateMutation.mutate({ data }, {
       onSuccess: () => {
         toast.success("System parameters updated");
-        queryClient.invalidateQueries({ queryKey: ["getSettings"] } as any);
+        queryClient.invalidateQueries({ queryKey: getGetSettingsQueryKey() });
         reset(data); // reset isDirty
       }
     });

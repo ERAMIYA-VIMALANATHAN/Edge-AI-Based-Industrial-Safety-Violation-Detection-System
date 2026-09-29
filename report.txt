@@ -1,7 +1,18 @@
 ================================================================================
   ML CONCEPTS REPORT — PPE Safety Gear Classifier
   Project: Industrial Safety Violation Detection System
+  Original: Training phase  |  Last Updated: 2026-09-29
+  Status  : Model trained (97.18% val acc) · Inference server LIVE :5001
 ================================================================================
+
+  REVISION HISTORY
+  ────────────────
+  v1  Training phase   — ML theory, hyperparameters, training config
+  v2  2026-09-29       — 3-model pipeline integrated; inference server deployed;
+                         12 bug fixes; COCO-SSD threshold fixed; three-box
+                         adaptive detection engine; two-loop GoLive architecture;
+                         colour analysis rebuilt with cluster-centre constraints;
+                         auto-start via concurrently; HTTPS on Vite dev server.
 
 
 --------------------------------------------------------------------------------
@@ -10,35 +21,41 @@
 
 Type: Supervised Learning — Binary Image Classification
 
-- You provide labeled images ("Wearing Safety Gear" / "Not Wearing Safety Gear")
-- The model learns to predict the correct label for new, unseen images
-- Binary = only 2 output classes (compliant = 1, violation = 0)
+- Labeled images provided: "Wearing Safety Gear" / "Not Wearing Safety Gear"
+- Model learns to predict correct label for new, unseen images
+- Binary = 2 output classes (compliant = 1, violation = 0)
+- Branch: Computer Vision
 
-This falls under the Computer Vision branch of Machine Learning.
+  UPDATE (v2): The trained model is no longer the only AI in the system.
+  It now works alongside COCO-SSD (neural network) and a Colour Analysis
+  Engine (rule-based) in a 3-step combined pipeline. See Section 10.
 
 
 --------------------------------------------------------------------------------
 2. IS DEEP LEARNING USED?
 --------------------------------------------------------------------------------
 
-Yes — fully. The model is a Deep Convolutional Neural Network (CNN), which is
-the foundation of modern computer vision and deep learning.
+Yes — fully. Deep CNN (Convolutional Neural Network), foundation of modern
+computer vision.
 
-Data flow through the network:
+Data flow:
 
-  Input Image (224 x 224 pixels)
-          |
-  Convolutional Layers    <-- learn edges, textures, shapes, safety gear patterns
-          |
-  Feature Maps            <-- abstract visual representations of the image
-          |
-  Global Average Pooling  <-- compress spatial features into a 1D vector
-          |
-  Fully Connected Layers  <-- combine all features for final classification
-          |
-  Sigmoid Output (0–1)    <-- probability of "Wearing Safety Gear"
+  Input Image (224 × 224 pixels)
+          │
+  Convolutional Layers   ← learn edges, textures, shapes, PPE patterns
+          │
+  Feature Maps           ← abstract visual representations
+          │
+  Global Average Pooling ← compress spatial features to 1D vector
+          │
+  Fully Connected Layers ← combine features for final classification
+          │
+  Sigmoid Output (0–1)   ← probability of "Wearing Safety Gear"
 
-The network has 53 layers total (MobileNetV2 base) plus the custom head layers.
+Network depth: 53 layers (MobileNetV2 base) + custom head.
+
+  UPDATE (v2): COCO-SSD is also a deep CNN (MobileNetV2-based, pretrained
+  by Google on 330,000 images). It serves as the person-detection stage.
 
 
 --------------------------------------------------------------------------------
@@ -47,38 +64,33 @@ The network has 53 layers total (MobileNetV2 base) plus the custom head layers.
 
 Model Type: Transfer Learning with MobileNetV2
 
-This is NOT an Ensemble model. Comparison of types:
+NOT an Ensemble. Comparison:
 
-  Ensemble Model    — Combines multiple independent models (e.g. Random Forest,
-                      XGBoost, Gradient Boosting). Used in traditional ML.
+  Ensemble Model    — Multiple independent models combined (Random Forest,
+                      XGBoost, Gradient Boosting). Traditional ML.
 
-  Transfer Learning — Takes a model already trained on a massive dataset
-                      (ImageNet, 1.2 million images, 1000 classes) and
-                      retrains the final layers for a new specific task.
-                      THIS is what the PPE classifier uses.
+  Transfer Learning — Pretrained model (ImageNet 1.2M images, 1000 classes)
+                      with final layers retrained for a new specific task.
+                      ← THIS is what the PPE classifier uses.
 
-  MobileNetV2       — A lightweight CNN architecture with inverted residual
-                      blocks and depthwise separable convolutions. Designed
-                      for efficiency on mobile/edge devices. Originally trained
-                      on ImageNet by Google.
+  MobileNetV2       — Lightweight CNN (inverted residual blocks + depthwise
+                      separable convolutions). Built for mobile/edge devices.
+                      Originally trained on ImageNet by Google.
 
-Analogy: Hiring an expert who already knows how to recognize objects in general,
-then specifically teaching them to identify helmets and safety vests.
-
-Architecture breakdown:
+Architecture:
 
   MobileNetV2 Base (pretrained on ImageNet)
     └── 53 convolutional layers
     └── Inverted residual blocks
     └── Depthwise separable convolutions
-    └── Weights frozen in Phase 1, top 4 blocks unfrozen in Phase 2
+    └── Frozen in Phase 1; top 4 blocks unfrozen in Phase 2
 
   Custom Classification Head (trained from scratch)
     └── Global Average Pooling
     └── Dropout (0.30)
-    └── Dense layer (128 neurons, ReLU activation)
+    └── Dense(128, ReLU)
     └── Dropout (0.20)
-    └── Output neuron (Sigmoid activation → probability 0 to 1)
+    └── Output neuron (Sigmoid → 0 to 1)
 
 
 --------------------------------------------------------------------------------
@@ -86,411 +98,643 @@ Architecture breakdown:
 --------------------------------------------------------------------------------
 
 Phase 1 — Head Training (Backbone Frozen)
-
-  MobileNetV2 base  -->  FROZEN  (weights do not change)
-  Custom head       -->  TRAINS  (learns PPE-specific classification)
-
-  The base already knows how to detect shapes, textures, and objects from
-  ImageNet training. Only the small custom head is trained in this phase.
-  Learning rate: 0.001 (LR_HEAD)
-  Max epochs: 20 (EPOCHS_HEAD)
+  MobileNetV2 base → FROZEN
+  Custom head      → TRAINS  (learns PPE-specific classification)
+  LR: 0.001 | Max epochs: 20
 
 Phase 2 — Fine-Tuning (Top Layers Unfrozen)
+  MobileNetV2 bottom layers → FROZEN  (basic edges/textures preserved)
+  MobileNetV2 top 4 blocks  → TRAINS  (adapts to safety gear features)
+  Custom head               → TRAINS
+  LR: 0.00001 (very small — avoids destroying pretrained weights)
+  Max epochs: 15
 
-  MobileNetV2 bottom layers  -->  FROZEN  (basic edges, textures)
-  MobileNetV2 top 4 blocks   -->  TRAINS  (adapts to safety gear features)
-  Custom head                -->  TRAINS
-
-  The model fine-tunes its higher-level feature detection to be more sensitive
-  to helmets, vests, and safety gear patterns specifically.
-  Learning rate: 0.00001 (LR_FINE) — very small to avoid destroying pretrained weights
-  Max epochs: 15 (EPOCHS_FINE)
-
-
---------------------------------------------------------------------------------
-5. HYPERPARAMETERS — WHAT THEY DO
---------------------------------------------------------------------------------
-
-Hyperparameters are settings chosen before training. The model does NOT learn
-these — they are manually configured by the developer.
-
-  IMG_SIZE = 224
-    Every input image is resized to 224x224 pixels.
-    MobileNetV2 requires exactly this input size (standard for ImageNet models).
-
-  BATCH_SIZE = 16
-    Number of images processed together in one forward/backward pass.
-    Smaller batch = less memory needed, more gradient noise (can help generalization).
-
-  EPOCHS_HEAD = 20
-    Maximum number of times the model sees the full training dataset in Phase 1.
-    Early stopping may terminate before this limit.
-
-  EPOCHS_FINE = 15
-    Maximum passes through training data in Phase 2 (fine-tuning).
-
-  LR_HEAD = 0.001
-    Learning rate for Phase 1. Controls how large each weight update step is.
-    Higher = faster learning but risk of overshooting the optimal solution.
-
-  LR_FINE = 0.00001
-    Very small learning rate for fine-tuning.
-    Tiny steps prevent destroying the pretrained ImageNet knowledge.
-
-  VAL_SPLIT = 0.20
-    20% of images are held back for validation (72 images).
-    80% used for training (284 images).
-    Validation set measures real-world performance on unseen data.
-
-  PATIENCE = 8
-    Early stopping patience. If validation accuracy does not improve for
-    8 consecutive epochs, training stops automatically to save time.
-
-  FINE_TUNE_AT = 4
-    Number of top MobileNetV2 blocks to unfreeze during Phase 2.
-    Lower blocks detect basic features (edges), top blocks detect complex
-    patterns (objects, shapes) — only top blocks need adapting.
-
-  SEED = 42
-    Random seed for reproducibility. Ensures the same train/val split
-    and weight initialization every run.
+  RESULT (trained 2026-09-23):
+    Best validation accuracy : 97.18%
+    Saved artifacts          : model_output/ppe_classifier_full.pt  (active)
+                               model_output/ppe_classifier.pth
+                               model_output/best_head.pth
+                               model_output/best_fine.pth
+                               model_output/metadata.json
+                               model_output/training_log.csv
 
 
 --------------------------------------------------------------------------------
-6. HOW HYPERPARAMETERS ARE SET BASED ON YOUR DEVICE (CPU, NO GPU)
+5. HYPERPARAMETERS
 --------------------------------------------------------------------------------
 
-Your machine runs training on CPU only (no NVIDIA GPU detected).
-
-  Setting          CPU Value    Why
-  ----------------------------------------------------------------
-  BATCH_SIZE       16           Low — larger batches require more RAM/VRAM.
-                                16 is safe for CPU training.
-
-  num_workers      0            DataLoader workers. Set to 0 to avoid
-                                multiprocessing issues on Windows/WSL.
-
-  pin_memory       False        Only useful with GPU for faster data transfer
-                                to VRAM. Disabled for CPU.
-
-  LR_HEAD          1e-3         Standard for Adam optimizer on any device.
-
-  LR_FINE          1e-5         Always very low for fine-tuning regardless of device.
-
-  Training speed   Slow         CPU training takes 15–40 minutes for this dataset.
-                                A GPU (e.g. NVIDIA RTX) would be 10–30x faster.
-
-If a GPU were available, recommended changes:
-  BATCH_SIZE = 32 or 64
-  num_workers = 4
-  pin_memory = True
+  IMG_SIZE  = 224      MobileNetV2 requires 224×224 input (ImageNet standard)
+  BATCH_SIZE= 16       Low for CPU training; larger needs more RAM/VRAM
+  EPOCHS_HEAD=20       Max passes through data in Phase 1
+  EPOCHS_FINE=15       Max passes in Phase 2
+  LR_HEAD   = 0.001    Standard Adam LR for head training
+  LR_FINE   = 0.00001  Very small — prevents destroying pretrained weights
+  VAL_SPLIT = 0.20     20% validation (72 imgs) / 80% training (284 imgs)
+  PATIENCE  = 8        Early stopping: stops if no val-acc gain for 8 epochs
+  FINE_TUNE_AT=4       Top 4 MobileNetV2 blocks unfrozen in Phase 2
+  SEED      = 42       Reproducible train/val split and weight init
 
 
 --------------------------------------------------------------------------------
-7. DEEP LEARNING CONCEPTS USED IN THE SCRIPT
+6. DEVICE CONFIGURATION (CPU — NO GPU)
 --------------------------------------------------------------------------------
 
-Concept                  Where Used                  Purpose
+  Setting      CPU Value  Why
+  ─────────────────────────────────────────────────────────────────
+  BATCH_SIZE   16         Safe for CPU RAM; larger batches need VRAM
+  num_workers  0          Avoids multiprocessing issues on Windows/WSL
+  pin_memory   False      Only useful for GPU→VRAM transfers
+  Training     Slow       15–40 min on CPU; GPU is 10–30× faster
+
+  NOTE (v2): Inference server runs on CPU via map_location="cpu" in
+  torch.load(). Model was trained with PyTorch 2.14.0+cu130 (CUDA) but
+  loads and runs correctly on CPU-only builds.
+
+  For GPU: BATCH_SIZE=32–64, num_workers=4, pin_memory=True
+
+
 --------------------------------------------------------------------------------
-Convolutional Layers     MobileNetV2 base            Extract spatial features
-                                                      (edges, textures, shapes)
+7. DEEP LEARNING CONCEPTS IN THE TRAINING SCRIPT
+--------------------------------------------------------------------------------
 
-Transfer Learning        MobileNetV2 pretrained      Reuse ImageNet knowledge
-                         on ImageNet                 for a small dataset
-
-Data Augmentation        train_transform pipeline    Artificially increase dataset
-                         - RandomHorizontalFlip       variety, prevent overfitting
-                         - RandomRotation(15°)        on only 356 images
-                         - ColorJitter
-                         - RandomAffine
-
-Dropout                  After GAP (0.30) and        Randomly disables neurons
-                         after Dense (0.20)           during training to prevent
-                                                      overfitting
-
-Adam Optimizer           Both phases                 Adaptive learning rate
-                                                      optimizer — adjusts per
-                                                      parameter automatically
-
-BCEWithLogitsLoss        Loss function               Binary Cross-Entropy loss.
-                                                      Measures how wrong the
-                                                      model's prediction is vs
-                                                      the true label
-
-ReduceLROnPlateau        Learning rate scheduler     Halves learning rate when
-                                                      validation loss stops
-                                                      improving — helps escape
-                                                      training plateaus
-
-Early Stopping           Training loop               Stops training when val
-                         (patience=8)                accuracy stops improving
-                                                      for 8 epochs — saves time
-                                                      and prevents overfitting
-
-Global Average Pooling   After MobileNetV2 base      Converts feature maps to
-                                                      a flat vector. More robust
-                                                      than Flatten, fewer params
-
-ImageNet Normalization   val_transform and           MobileNetV2 was trained
-                         train_transform             with these exact pixel stats.
-                         mean=[0.485, 0.456, 0.406]  Must match during inference
-                         std= [0.229, 0.224, 0.225]  too or predictions are wrong
-
-Sigmoid Activation       Output layer                Converts raw logit to
-                                                      probability (0.0 – 1.0)
-                                                      for binary classification
-
-Inverted Residual Blocks MobileNetV2 architecture    Skip connections that allow
-(Residual Connections)                               gradients to flow directly
-                                                      through the network during
-                                                      backpropagation
-
-Depthwise Separable      MobileNetV2 architecture    Efficient convolution that
-Convolutions                                         separates spatial and channel
-                                                      filtering — reduces compute
-                                                      by ~8–9x vs standard conv
+  Concept                 Where                   Purpose
+  ────────────────────────────────────────────────────────────────
+  Convolutional Layers    MobileNetV2 base        Extract spatial features
+  Transfer Learning       Pretrained ImageNet      Reuse knowledge for small dataset
+  Data Augmentation       train_transform          Prevent overfitting on 356 images
+    RandomHorizontalFlip  │                        Simulate left/right views
+    RandomRotation(15°)   │                        Simulate camera angles
+    ColorJitter           │                        Simulate lighting variation
+    RandomAffine          └                        Simulate camera perspective
+  Dropout(0.30, 0.20)     After GAP + Dense        Prevent overfitting
+  Adam Optimizer          Both phases              Adaptive per-parameter LR
+  BCEWithLogitsLoss        Loss function            Binary Cross-Entropy
+  ReduceLROnPlateau        LR scheduler             Halves LR when val loss plateaus
+  Early Stopping           Training loop (p=8)      Stops when val-acc stops improving
+  Global Average Pooling   After MobileNetV2 base   Converts feature maps to 1D vector
+  ImageNet Normalization   Both transforms          Must match training stats exactly
+    mean=[0.485,0.456,0.406]                        (MobileNetV2 was trained with these)
+    std =[0.229,0.224,0.225]
+  Sigmoid Activation       Output layer             Converts logit to 0–1 probability
+  Inverted Residual Blocks MobileNetV2              Skip connections for gradient flow
+  Depthwise Separable Conv MobileNetV2              8–9× cheaper than standard conv
 
 
 --------------------------------------------------------------------------------
 8. MODEL OUTPUT INTERPRETATION
 --------------------------------------------------------------------------------
 
-The model outputs a single value between 0 and 1 (sigmoid probability):
+  Score > 0.5  →  "Wearing Safety Gear"      (COMPLIANT)
+  Score ≤ 0.5  →  "Not Wearing Safety Gear"  (VIOLATION)
 
-  Score > 0.5   -->  "Wearing Safety Gear"      (COMPLIANT)
-  Score <= 0.5  -->  "Not Wearing Safety Gear"  (VIOLATION)
+  Example:
+    Output = 0.92 → 92% confident person IS wearing safety gear
+    Output = 0.23 → 77% confident person is NOT wearing safety gear
 
-Example:
-  Output = 0.92  -->  92% confident the person IS wearing safety gear
-  Output = 0.23  -->  77% confident the person is NOT wearing safety gear
+  UPDATE (v2): The inference server (inference_server.py) returns:
+    confidence = prob if wearing else (1.0 - prob)
+  Always represents confidence in the actual decision direction.
+  Used as input to the combination logic (Section 10).
 
 
 --------------------------------------------------------------------------------
 9. SUMMARY
 --------------------------------------------------------------------------------
 
-  ML Type         :  Supervised Learning
-  Task            :  Binary Image Classification
-  Approach        :  Deep Learning
-  Model Family    :  Convolutional Neural Network (CNN)
-  Strategy        :  Transfer Learning (NOT Ensemble)
-  Base Model      :  MobileNetV2 (53 layers, pretrained on ImageNet)
-  Dataset Size    :  356 images (small dataset)
-  Small Dataset   :  Handled via Transfer Learning + Data Augmentation
-  Training Device :  CPU (no GPU)
-  Output          :  Sigmoid probability — 0 to 1
-  Saved Formats   :  .pth (PyTorch weights)
-                     .pt  (Full model)
-                     .onnx (Cross-platform / browser convertible)
+  ML Type       : Supervised Learning
+  Task          : Binary Image Classification
+  Approach      : Deep Learning
+  Model Family  : CNN (Transfer Learning)
+  Base Model    : MobileNetV2 (53 layers, ImageNet pretrained)
+  Dataset       : 356 images | 80/20 split | Data Augmentation
+  Best Val Acc  : 97.18% (2026-09-23)
+  Framework     : PyTorch 2.14.0+cu130 → runs on CPU via map_location
+  Output        : Sigmoid 0–1
 
-================================================================================
-10. FEATURE EXTRACTION — WHAT TYPE IS USED
-================================================================================
-
-Feature extraction is the process of transforming raw pixel data into meaningful
-representations that can distinguish "wearing gear" from "not wearing gear".
-
-Raw pixels alone mean nothing (just numbers 0–255). The model must learn WHAT
-to look for in those pixels.
-
-
---- 3 LEVELS OF HIERARCHICAL FEATURE EXTRACTION ---
-
-RAW IMAGE (224 x 224 pixels = 150,528 numbers)
-        |
-------------------------------------------------------------------------
-LEVEL 1 — Low-level Features (First few layers)
-------------------------------------------------------------------------
-  - Edges (horizontal, vertical, diagonal lines)
-  - Color gradients (where one color meets another)
-  - Corners and basic blobs
-  - Brightness changes
-
-  For PPE: detects the outline of a helmet dome,
-           the edge of a vest, human body contour
-        |
-------------------------------------------------------------------------
-LEVEL 2 — Mid-level Features (Middle layers)
-------------------------------------------------------------------------
-  - Textures (smooth helmet surface, fabric weave)
-  - Color regions (yellow/orange/white areas)
-  - Repeated patterns (reflective vest stripes)
-  - Simple shapes (rounded dome top, rectangular torso)
-
-  For PPE: detects dome shape of a helmet,
-           bright high-vis color patches on vests
-        |
-------------------------------------------------------------------------
-LEVEL 3 — High-level Features (Deep layers)
-------------------------------------------------------------------------
-  - Object parts (head region, torso region)
-  - Semantic concepts ("bright dome on top of head")
-  - Spatial relationships ("reflective stripes across chest")
-  - Context ("person in industrial setting")
-
-  For PPE: combines dome shape + head position = helmet present/absent
-           bright stripes + torso position = vest present/absent
-        |
-------------------------------------------------------------------------
-GLOBAL AVERAGE POOLING
-------------------------------------------------------------------------
-  Compresses all spatial feature maps into one 1280-dimensional vector
-  Each number = "how much of this feature exists in the image"
-        |
-CLASSIFICATION HEAD --> 0 or 1
-
-
---- TYPE OF FEATURE EXTRACTION USED ---
-
-  Type                    Used?   Description
-  --------------------------------------------------------------------
-  Learned / Automatic     YES     CNN learns features from data via
-                                  backpropagation — no hand-crafting
-  Hierarchical            YES     Features build on each other layer by layer
-  Spatial                 YES     Convolution preserves WHERE in the image
-                                  the feature appears
-  Transfer (Pretrained)   YES     Features from 1.2M ImageNet images reused
-  Hand-crafted (HOG,SIFT) NO      Old traditional approach, not used here
-  Global                  YES     GAP summarizes features across entire image
-
-
---- HOW MobileNetV2 EXTRACTS FEATURES EFFICIENTLY ---
-
-Standard Convolution:
-  One filter looks at ALL color channels at once
-  Expensive: H x W x Cin x Cout multiplications
-
-Depthwise Separable (MobileNetV2):
-  Step 1 — Depthwise Conv:  one filter per channel (spatial features)
-  Step 2 — Pointwise Conv:  1x1 conv combines channels (cross-channel features)
-  Result: 8–9x cheaper with similar accuracy
-
-Inverted Residual Block:
-  Input (low channels)
-      --> Expand (x6 channels)    learn rich features in high-dim space
-      --> Depthwise Conv          extract spatial features
-      --> Project (reduce back)   compress back to small representation
-      --> Skip connection (+)     add original input (preserves gradient flow)
-  Output
-
-
---- WHAT SPECIFIC FEATURES THE MODEL DETECTS FOR PPE ---
-
-Helmet features:
-  - Round/dome shaped region at top of person bounding box
-  - Bright solid colors: yellow, white, orange, red, blue hard hat colors
-  - Hard material texture (smooth, reflective surface)
-  - Specific position: above the face/head region
-
-Safety vest features:
-  - Bright fluorescent colors: orange, yellow-green, lime on torso
-  - Horizontal reflective stripe patterns across chest/back
-  - Large color region covering upper body (not skin tone)
-  - Position: between shoulders and waist
-
-No gear features:
-  - Plain clothing colors (dark blue, grey, black shirts)
-  - No dome shape at head
-  - No bright stripes on torso
-  - Skin/hair visible at head region
+  DEPLOYMENT (v2):
+    Inference server : http://localhost:5001 (Flask, Python 3.13)
+    Virtual env      : venv_infer/ (Windows native Python 3.13.15)
+    Start command    : .\venv_infer\Scripts\activate && python inference_server.py
+    One-click        : start_inference.bat
+    Auto-start       : included in npm run dev via concurrently
 
 
 ================================================================================
-11. PCA vs WHAT YOUR MODEL USES (DIMENSIONALITY REDUCTION)
+10. COMBINED 3-MODEL + THREE-BOX DETECTION PIPELINE  [v2 — 2026-09-29]
 ================================================================================
 
-PCA (Principal Component Analysis) — Traditional ML approach:
+The system uses THREE AI/analysis systems together on every detection call.
+Each person detected gets THREE separate bounding boxes drawn on canvas.
+Works identically for Go Live (live camera) and Photo Upload.
 
-  1000 pixel features
-          |
-      Finds directions of maximum variance (unsupervised)
-          |
-      Projects data onto top N principal components
-          |
-  50 principal components (less data, keeps most info)
+--- THE 3 SYSTEMS ---
 
-PCA is LINEAR, UNSUPERVISED, and done BEFORE training as a separate step.
+  System 1 — COCO-SSD (TensorFlow.js, in browser)
+    Purpose    : Find WHERE persons are (bounding boxes)
+    Type       : Pre-trained CNN (Google, MS-COCO 330k images, 80 classes)
+    Base       : lite_mobilenet_v2
+    Runs on    : Browser WebGL/CPU — NO server call
+    Threshold  : minScore = 0.10 live camera / 0.30 photo upload
 
+  System 2 — Adaptive Colour Analysis Engine (custom, in browser)
+    Purpose    : Classify WHICH PPE item each person wears; find tight bbox
+    Type       : Rule-based adaptive pixel clustering (NOT a neural network)
+    Runs on    : Browser (JavaScript, synchronous)
+    Output     : hasHelmet, helmetConf, helmetBbox, hasVest, vestConf, vestBbox
 
---- YOUR MODEL'S EQUIVALENTS TO PCA ---
-
-1. Global Average Pooling (closest equivalent to PCA)
-
-   Before GAP:  7 x 7 x 1280  =  62,720 numbers
-   After GAP:   1 x 1 x 1280  =   1,280 numbers
-   Reduction: 98% dimensionality reduction
-
-   Takes each of the 1280 feature maps and averages all 49 spatial positions
-   into one number. This is the closest equivalent to PCA in your model —
-   compresses high-dimensional spatial data into a compact representation.
-
-2. Inverted Residual Bottleneck (internal compression)
-
-   Input:  24 channels
-           --> Expand: 144 channels   (find rich features)
-           --> Depthwise Conv         (extract spatial patterns)
-           --> Project: 24 channels   (compress back = BOTTLENECK)
-
-   Forces the network to learn the most important representations,
-   similar to how PCA keeps only the most important components.
-
-3. Dense Layer (most mathematically similar to PCA)
-
-   1280-dimensional vector
-           --> Dense(128, ReLU)
-           --> 128-dimensional vector
-
-   Linear projection (matrix multiplication) from 1280 to 128 dimensions.
-   Key difference: PCA finds max variance directions (unsupervised),
-   Dense layer finds directions most useful for classification (supervised).
+  System 3 — Trained MobileNetV2 (Python Flask, localhost:5001)
+    Purpose    : Overall compliance classification per person crop (97.18% acc)
+    Type       : Fine-tuned CNN (Transfer Learning, GearedorNot/ dataset)
+    Runs on    : localhost:5001 via inference_server.py
+    Fallback   : If server offline, colour analysis result used unchanged
 
 
---- SIDE-BY-SIDE COMPARISON: PCA vs CNN ---
+--- THREE-BOX DRAWING PER PERSON ---
 
-  Aspect              PCA                       Your Model (CNN)
-  ------------------------------------------------------------------
-  Type                Linear, unsupervised      Non-linear, supervised
-  When applied        Pre-processing step       Inside the model
-  Learns from         Variance in data          Classification loss
-  Equivalent op       Projection matrix         Dense layer + GAP
-  Compression         1000D --> 50D (example)   62720D --> 1280D --> 128D --> 1D
-  Feature meaning     Principal components      Helmet/vest patterns (semantic)
-  Handles spatial     No (needs flat input)     Yes (preserves spatial structure)
+  For every detected person, THREE boxes are drawn on the canvas:
 
+  ┌─ BOX 1 (PERSON): white/amber YOLO-corner outline ──────────────────────┐
+  │  ♂ James Carter  [87%]    ← worker name + COCO-SSD confidence          │
+  │  RFID-101                 ← assigned RFID (inside top-left)            │
+  │                                                                         │
+  │  ┌─ BOX 2 (HELMET): green solid ✓ / red dashed ✗ ────────────────┐    │
+  │  │  HELMET ✓ 87%   or   HELMET ✗ 23%                              │    │
+  │  │  Tight around actual helmet-coloured pixel cluster             │    │
+  │  └────────────────────────────────────────────────────────────────┘    │
+  │                                                                         │
+  │  ┌─ BOX 3 (VEST): green solid ✓ / red dashed ✗ ──────────────────┐    │
+  │  │  VEST ✓ 91%     or   VEST ✗ 15%                                │    │
+  │  │  Tight around actual vest-coloured pixel cluster               │    │
+  │  └────────────────────────────────────────────────────────────────┘    │
+  └─────────────────────────────────────────────────────────────────────────┘
 
---- FULL DIMENSIONALITY REDUCTION FLOW ---
+  Person box colour:
+    White  = fully compliant (helmet + vest)
+    Amber  = at least one item missing
 
-  Input image       224 x 224 x 3    =  150,528 values
-        |
-  Conv Block 1      112 x 112 x 16   =  200,704
-        |
-  Conv Block 5       28 x  28 x 32   =   25,088
-        |
-  Conv Block 14       7 x   7 x 96   =    4,704
-        |
-  Final Conv          7 x   7 x 1280 =   62,720
-        |
-  Global Avg Pool     1 x   1 x 1280 =    1,280  <-- BIG compression (like PCA)
-        |
-  Dense(128)                          =      128  <-- linear projection (like PCA)
-        |
-  Dense(1)                            =        1  <-- final prediction
+  Sub-box style:
+    Green solid  = PPE detected, tight cluster box drawn
+    Red dashed   = PPE not found, full scan zone shown (where we looked)
 
 
---- SUMMARY ---
+--- ADAPTIVE COLOUR ANALYSIS — HOW IT WORKS ---
 
-  PCA equivalents in your model:
-    1. Global Average Pooling  --> spatial compression  (62,720 --> 1,280)
-    2. Bottleneck layers       --> channel compression  (inside MobileNetV2)
-    3. Dense(128) layer        --> linear projection    (1,280 --> 128)
+  Old approach (flat zone):
+    Scan fixed top 30% rectangle → classify entire zone → single score
+    Problem: Background walls/equipment/vest shoulders in zone
+             → false positives everywhere, no location info
 
-  Key difference:
-    PCA is unsupervised and linear — keeps high-variance directions.
-    CNN learns its own compression supervised by the task —
-    so it keeps PPE-relevant features, not just high-variance ones.
-    This makes CNN compression far more useful for classification than PCA.
+  New approach (findColorCluster):
+    Scan top 20% → find WHERE matching pixels are → tight bbox
+    Three constraints on helmet detection:
+      1. clusterCenterY < 0.65 : cluster must be in UPPER part of zone
+         (cluster at bottom = vest/shoulder, not helmet)
+      2. hitCount > max(8, zoneArea × 0.05) : minimum coverage
+         (a few random matching pixels ≠ a helmet)
+      3. score > 0.06 : minimum density threshold
+    Vest constraint:
+      vestHitCount > max(10, vestZoneArea × 0.06) : minimum coverage
+      (patch of vest-coloured clothing ≠ a safety vest)
+
+
+--- COMBINATION LOGIC (colour + MobileNetV2) ---
+
+  Model says WEARING:
+    Combined = 0.6 × modelConf + 0.4 × colorConf
+    Decision threshold = 45 (lower — model confirms compliance)
+    Effect: corrects colour false negatives
+
+  Model says VIOLATION:
+    penaltyFactor = 0.55 × modelConf
+    colorConf × (1 − penalty) applied to colour positives
+    Decision threshold = 50 (standard)
+    Effect: corrects colour false positives
+
+  Model OFFLINE:
+    Colour result used unchanged — no degradation
+
+
+--- DETECTION PIPELINE FLOW ---
+
+  Frame / Image
+      │
+      ▼
+  COCO-SSD → N person bboxes (minScore 0.10/0.30)
+      │
+      ├─ findColorCluster(top 20% zone, isHelmetPixel)
+      │    → score, clusterCenterY, hitCount, tight helmetBbox
+      │    → apply 3 constraints → hasHelmet, helmetConf
+      │
+      ├─ findColorCluster(torso 18–78% zone, isVestPixel)
+      │    → score, hitCount, tight vestBbox
+      │    → apply coverage constraint → hasVest, vestConf
+      │
+      ├─ crop person to 224×224 JPEG → POST /api/model-inference[-batch]
+      │    → MobileNetV2 → wearing bool + confidence %
+      │    → combineWithModel() → final hasHelmet, hasVest, confs
+      │
+      └─ drawDetections() → 3 boxes per person on canvas
+           → update stats sidebar
+           → fire violation alerts if missing PPE
+
+
+--- TWO-LOOP ARCHITECTURE (Go Live only) ---
+
+  Fast Loop  (500ms) : COCO-SSD + colour + cached model results
+    → Draws boxes immediately, never waits for HTTP
+    → Updates sidebar stats in real time
+
+  Model Loop (2000ms): fetchModelResultsBatch() → all persons in 1 request
+    → Runs in background, updates modelCacheRef
+    → Fast loop picks up new results on next cycle
+
+  Result: Bboxes update at ~2 FPS smoothly; model enriches confidence
+          every 2s without blocking visual output.
+
+
+--- CONFIDENCE FORMULA (v2) ---
+
+  Old: raw × 450 + 30  → jumped to 99% at raw=0.15 (too easy to trigger)
+  New: 40 + raw × 380  → 99% only when raw ≈ 0.15 AND all constraints pass
+  Borderline detections: 45–65% (honest) instead of 90%+
 
 
 ================================================================================
-  End of Report
+11. FEATURE EXTRACTION — WHAT TYPE IS USED
+================================================================================
+
+Feature extraction transforms raw pixels into meaningful representations.
+
+--- THREE LEVELS (Hierarchical) ---
+
+  Level 1 — Low-level   : Edges, gradients, corners, brightness
+                          For PPE: helmet dome outline, vest edge
+  Level 2 — Mid-level   : Textures, colour regions, patterns
+                          For PPE: dome shape, hi-vis colour patches
+  Level 3 — High-level  : Object parts, spatial relationships, context
+                          For PPE: "bright dome on head", "stripes on chest"
+          │
+  Global Average Pooling: Compress feature maps → 1280-dim vector
+          │
+  Classification Head   → 0 or 1
+
+--- TYPES USED ---
+
+  Learned/Automatic    YES  CNN learns from data via backpropagation
+  Hierarchical         YES  Each layer builds on previous
+  Spatial              YES  Convolution preserves location in image
+  Transfer (Pretrained)YES  ImageNet features reused
+  Hand-crafted         YES  Colour analysis uses RGB rules (not learned)
+  Global               YES  GAP summarises features across whole image
+
+  NOTE: The colour analysis engine uses hand-crafted feature extraction —
+  RGB thresholds per colour. This complements the CNN by providing
+  per-item spatial specificity that the binary classifier cannot express.
+
+--- MobileNetV2 EFFICIENCY ---
+
+  Standard Conv    : one filter per ALL channels → expensive
+  Depthwise Sep.   : Step 1 = one filter per channel (spatial)
+                     Step 2 = 1×1 pointwise (cross-channel)
+                     Result : 8–9× cheaper, similar accuracy
+
+  Inverted Residual:
+    Input (low channels) → Expand ×6 → Depthwise → Project → Skip →Output
+
+
+================================================================================
+12. PCA vs CNN DIMENSIONALITY REDUCTION
+================================================================================
+
+  PCA: Linear, unsupervised, pre-processing step, keeps high-variance directions
+  CNN: Non-linear, supervised, inside model, keeps PPE-relevant features
+
+  CNN equivalents to PCA:
+    Global Avg Pool  : 7×7×1280 = 62,720 → 1×1×1280 = 1,280  (98% reduction)
+    Bottleneck layers: 144ch → 24ch → internal compression
+    Dense(128)       : 1280 → 128  (linear projection, like PCA but supervised)
+
+  Full flow:
+    Input  224×224×3   =  150,528
+    Block5  28×28×32   =   25,088
+    Block14  7×7×96    =    4,704
+    FinalConv 7×7×1280 =   62,720
+    GAP    1×1×1280    =    1,280  ← like PCA
+    Dense(128)         =      128  ← like PCA
+    Dense(1)           =        1  ← prediction
+
+
+================================================================================
+13. ALL CHANGES MADE — ISSUES FACED — WHY FIXED  [v2 — 2026-09-29]
+================================================================================
+
+━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+A. BUG FIXES
+━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+
+  1. 0 PERSONS DETECTED on live camera (critical)
+     File   : frontend/src/lib/ppe-detection.ts
+     Issue  : model.detect(source) uses default minScore=0.50 internally.
+              Close-up/partial persons (webcam) score 0.15–0.40.
+              ALL real persons were discarded before our code saw them.
+              Live camera always showed "0 PERSONS DETECTED".
+     Fix    : model.detect(source, 20, 0.10) — passes minScore=0.10 explicitly.
+              Photo upload uses 0.30 (higher = fewer background false positives).
+
+  2. FALSE POSITIVE helmets (H:✓ 99%) when no helmet present
+     File   : frontend/src/lib/ppe-detection.ts
+     Issue  : Helmet zone was top 30% of bbox. For full-body detection,
+              30% includes upper vest/shoulders. Yellow safety vest triggered
+              yellow hard-hat rules → H:✓ 99% always, even with no helmet.
+              Also: isBrightSat catch-all matched ANY bright non-skin pixel
+              (yellow walls, orange equipment, green plants).
+     Fixes  :
+       a) Removed isBrightSat broad catch-all entirely — only 7 specific
+          hard-hat colour rules remain (white, yellow, lime-yellow, orange,
+          red, blue, green).
+       b) Tightened yellow thresholds + excluded vest-yellow overlap:
+          !(r > 185 && g > 170) prevents vest colour triggering helmet rule.
+       c) Helmet zone narrowed to 20% (from 30%).
+       d) Cluster-centre constraint: clusterCenterY < 0.65
+          → cluster at bottom of zone = vest/shoulders, not helmet → rejected.
+       e) Minimum coverage: hitCount > max(8, zoneArea × 0.05)
+          → random background pixels can't trigger detection.
+
+  3. FALSE PERSON DETECTIONS at 11–12% confidence in photos
+     File   : frontend/src/lib/ppe-detection.ts + cameras.tsx
+     Issue  : Background yellow pillars, scaffolding, objects scored 10–20%
+              as "person" in COCO-SSD. They passed our post-filter and got
+              full PPE analysis → showed as compliant ghost persons (Omar Hassan
+              11%, David Kim 12% in test image).
+     Fix    : Photo analysis now uses minPersonScore=0.30. Anything below 30%
+              discarded before reaching colour analysis. Live camera stays 0.10.
+
+  4. WebSocket reconnect timer leaked on unmount
+     File   : frontend/src/hooks/use-websocket.ts
+     Issue  : setTimeout(connect, 3000) not stored → on unmount, timer fired
+              and created an orphan WebSocket that was never cleaned up.
+     Fix    : reconnectTimer ref stores the ID; onclose=null before close;
+              clearTimeout on effect cleanup.
+
+  5. GoLiveCamera detection-loop timer was dead code
+     File   : frontend/src/pages/dashboard.tsx
+     Issue  : return () => clearTimeout(tid) was the return value of
+              onloadedmetadata, NOT of useEffect. Effect cleanup never saw it.
+              Timers leaked on every camera close.
+     Fix    : tidRef = useRef stores ID; clearTimeout(tidRef.current) in cleanup.
+
+  6. Stale workerRefs in detection loop
+     File   : frontend/src/pages/dashboard.tsx
+     Issue  : workerRefs captured in useEffect closure at mount. Adding workers
+              after camera started had no effect — stale roster used forever.
+     Fix    : wRefsRef pattern — latest ref updated via shallow effect;
+              detection loop reads .current — always fresh.
+
+  7. Wrong query keys for cache invalidation (silently failed)
+     File   : alerts.tsx, settings.tsx
+     Issue  : Raw strings ['getAlert', id] and ["getSettings"] used with as any.
+              Never matched TanStack Query's actual key structure → UI did not
+              refresh after Acknowledge or Save actions.
+     Fix    : getGetAlertQueryKey(id) and getGetSettingsQueryKey() typed helpers.
+
+  8. Camera detail modal opened for video-only cameras (empty)
+     File   : frontend/src/pages/cameras.tsx
+     Issue  : Clicking any camera card set selectedCamId, opening the modal
+              even for video cameras with no photo — showed empty state.
+     Fix    : Guard: selectedCam && selectedMedia?.type === "photo".
+
+  9. Camera action bar hidden on touch/tablet devices
+     File   : frontend/src/pages/cameras.tsx
+     Issue  : opacity-0 group-hover:opacity-100 — hover never fires on tablets.
+              Delete and Config completely inaccessible on touch screens.
+     Fix    : opacity-100 sm:opacity-0 sm:group-hover:opacity-100
+
+  10. Export CSV button non-functional
+      File  : frontend/src/pages/reports.tsx
+      Issue : <button> had no onClick — click did nothing at all.
+      Fix   : handleExportCSV() builds CSV from workerViolations + summary,
+              triggers browser file download.
+
+  11. Blank screen when friend accessed app via LAN IP
+      File  : frontend/src/components/protected-route.tsx
+      Issue : return null while waiting for redirect → pure black screen.
+              Friend had no idea page was working or that login was needed.
+      Fix   : Shows "Redirecting to login…" with animate-pulse.
+
+  12. Duplicate Activity icon for Reports and Sensors nav items
+      File  : frontend/src/components/layout.tsx
+      Issue : Both Reports and Sensors used Activity icon — identical in sidebar.
+      Fix   : Reports now uses BarChart2 icon.
+
+  13. All new safety zones got identical hardcoded polygon
+      File  : frontend/src/pages/zones.tsx
+      Issue : All new zones assigned { x:100, y:100 ... x:300, y:250 }.
+              Every zone overlapped perfectly on canvas preview.
+      Fix   : Math.random() × 100 offset per new zone.
+
+  14. Stale workerRefs in VideoDetectionFeed (dashboard video upload)
+      File  : frontend/src/pages/dashboard.tsx
+      Issue : Same stale closure bug as GoLiveCamera — video feed detection
+              used worker roster from mount, ignored later changes.
+      Fix   : workerRefsRef pattern in VideoDetectionFeed too.
+
+  15. Go Live blocked on HTTP (LAN access)
+      File  : frontend/vite.config.ts + pages/dashboard.tsx
+      Issue : navigator.mediaDevices.getUserMedia() blocked by browsers on
+              plain HTTP (non-secure context). LAN IP access http://10.x.x.x:3000
+              caused Go Live to fail silently — no error shown to user.
+      Fixes :
+        a) @vitejs/plugin-basic-ssl installed → Vite now serves HTTPS.
+           LAN URL becomes https://10.x.x.x:3000 → camera permission works.
+        b) isSecureContext check in GoLiveCamera → shows "insecure" status
+           with clear in-UI explanation and two fix options if still on HTTP.
+
+━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+B. NEW FEATURES ADDED
+━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+
+  1. THREE-BOX ADAPTIVE DETECTION ENGINE
+     File   : frontend/src/lib/ppe-detection.ts (complete rewrite)
+     What   : Every detected person now gets three bounding boxes:
+                Box 1 — Person (full COCO-SSD bbox, YOLO corners)
+                Box 2 — Helmet (tight cluster of matching pixels, head zone)
+                Box 3 — Vest   (tight cluster of matching pixels, torso zone)
+              findColorCluster() adaptive scan:
+                Scans region pixel-by-pixel → tracks min/max row/col of hits
+                Returns tight bbox around actual matched pixels (not fixed zone)
+                Returns clusterCenterY for positional validation
+              PersonDetection type gained: helmetBbox, vestBbox fields
+              drawDetections() updated: draws all 3 boxes per person with
+                labels (HELMET ✓/✗ conf%, VEST ✓/✗ conf%).
+
+  2. MOBILENETV2 INTEGRATED INTO DETECTION PIPELINE
+     Files  : ppe-detection.ts, inference_server.py, inference.ts
+     What   : fetchModelInference() / fetchModelResultsBatch() crop each
+              person to 224×224 JPEG → POST to /api/model-inference[-batch]
+              → Node.js → Python Flask → torch inference → response.
+              combineWithModel() blends colour (40%) + model (60%) results.
+              Photo upload: individual /predict calls per person (async parallel)
+              Go Live: batch /predict-batch call every 2s (one HTTP round-trip)
+
+  3. TWO-LOOP GO LIVE ARCHITECTURE
+     File   : frontend/src/pages/dashboard.tsx
+     What   : Fast loop (500ms): detectPPEFast() — COCO-SSD + colour + cached
+                model. Draws boxes immediately. Never waits for HTTP.
+              Model loop (2000ms): fetchModelResultsBatch() — sends all person
+                crops in ONE request. Updates modelCacheRef in background.
+              Before: single loop waited for model HTTP → ~800ms effective,
+                      ~1.2 FPS, visible lag.
+              After:  fast loop draws at 500ms (~2 FPS smooth); model updates
+                      confidence every 2s without blocking visual output.
+
+  4. BATCH INFERENCE ENDPOINT
+     Files  : inference_server.py, backend/src/routes/inference.ts
+     What   : /predict-batch accepts { images: [base64, base64, ...] }
+              Runs torch(batch_tensor) in one forward pass → all results at once.
+              /api/model-inference-batch proxy added to Node.js backend.
+              Single HTTP round-trip vs N separate calls → much less overhead.
+
+  5. AUTO-START WITH npm run dev
+     File   : package.json (root)
+     What   : concurrently installed. New "dev" script starts all three:
+                [BACKEND]  npm run backend  → port 8080
+                [FRONTEND] npm run frontend → port 3000
+                [MODEL]    venv_infer\Scripts\python inference_server.py → port 5001
+              --kill-others-on-fail false: if model server fails (venv missing),
+              backend and frontend still start.
+
+  6. AI MODEL LOADING INDICATOR
+     File   : frontend/src/pages/dashboard.tsx
+     What   : aiReady state (false → true when TF.js model resolves).
+              Sidebar shows "Loading TF.js model…" spinner while downloading.
+              Status bar shows "Loading AI model — detection will start shortly"
+              After model ready: "AI Active" badge + hint to step back if 0 detections.
+     Why    : Camera went LIVE but model takes 10–30s to download (~9MB).
+              During this gap "0 PERSONS DETECTED" appeared with no explanation.
+              Users thought detection was broken.
+
+  7. INFERENCE SERVER + VENV SETUP
+     Files  : start_inference.bat (new), venv_infer/ (new)
+     What   : Working venv at venv_infer/ using Python 3.13.15 (Windows native).
+              Packages: flask, flask-cors, torch (CPU-only), torchvision, pillow.
+              start_inference.bat one-click launcher at project root.
+     Why    : Original venv/ was created against Python 3.14 from /usr/bin which
+              no longer existed. Python binary was missing, pip broken.
+              New venv uses C:\Program Files\Python313\python.exe (confirmed).
+
+  8. HTTPS ON VITE DEV SERVER
+     File   : frontend/vite.config.ts
+     What   : @vitejs/plugin-basic-ssl installed + added to plugins array.
+              https:{} in server config. Self-signed cert auto-generated.
+              LAN URL becomes https://10.x.x.x:3000 (camera works on LAN).
+     Why    : getUserMedia() requires secure context (HTTPS or localhost).
+              http://IP:3000 blocked camera access on all browsers silently.
+
+━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+C. COLOUR ANALYSIS REBUILD (detailed)
+━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+
+  ORIGINAL APPROACH (problems):
+    analyzeHelmet(data) — scanned flat Uint8ClampedArray, returned single score
+    Zone: top 30% of bbox → included shoulders and upper vest
+    isBrightSat catch-all: ANY bright (maxC>130) saturated (sat>0.28) non-skin
+      → matched yellow walls, orange equipment, green plants, bright clothing
+    Threshold: raw > 0.04 → triggered on 4% of pixels being helmet-coloured
+    Confidence: raw × 400 + 30 → 99% at raw=0.175 (easy to reach with background)
+    Output: single hasHelmet bool, no spatial info, no location of detection
+
+  REBUILT APPROACH (v2):
+
+    isHelmetPixel(r,g,b) — standalone classifier, only 7 specific colours:
+      White      : R>200 G>200 B>200 (tightened from 190)
+      Yellow     : R>170 G>150 B<85, excludes vest-yellow (R>185 G>170)
+      Lime-Yellow: R>185 G>210 B<70 (tightened)
+      Orange     : R>190 G>75 G<150 B<70 (tightened to avoid skin)
+      Red        : R>160 G<70 B<70 (tightened)
+      Blue       : b>r+40 b>g+30 b>110 (tightened)
+      Green      : g>r+40 g>b+30 g>110 (tightened)
+      REMOVED    : isBrightSat catch-all (main source of false positives)
+
+    isVestPixel(r,g,b) — standalone classifier, 5 specific vest colours:
+      Safety orange, Hi-vis yellow, Yellow-green, Neon green, Reflective strip
+
+    findColorCluster(ctx, startX, startY, w, h, isMatch, pad=6):
+      Scans region pixel-by-pixel
+      Tracks minCol, maxCol, minRow, maxRow of matching pixels
+      Computes clusterCenterY = (avgRow of hits) / regionHeight
+      Returns: score, tight bbox, hitCount, clusterCenterY
+      tight bbox = padded box around actual cluster (not full zone)
+
+    analyzePPEAdaptive() — 3 constraints for helmet:
+      1. score > 0.06           (density threshold)
+      2. clusterCenterY < 0.65  (cluster in upper 65% of zone → genuine head)
+      3. hitCount > max(8, zoneArea×0.05)  (minimum coverage)
+      Vest: hitCount > max(10, vestZoneArea×0.06)
+
+    Confidence formula:
+      hasDetected:  40 + score × 380   (99% only when strong cluster present)
+      notDetected:  30  (baseline uncertain, not 0)
+
+  WHY EACH CONSTRAINT MATTERS:
+    clusterCenterY < 0.65:
+      When yellow vest shoulders fall into the 20% helmet scan zone, the
+      matching pixels are at the BOTTOM of that zone (centerY > 0.70).
+      A real helmet sits at the TOP of the head (centerY < 0.35 typically).
+      This single check eliminates most vest/shoulder false positives.
+
+    hitCount minimum:
+      A handful of yellow pixels from a bright light reflection or small
+      background element should not trigger a 99% helmet detection.
+      Requiring 5% coverage of the zone area ensures a real physical object.
+
+    Vest-yellow exclusion in isHelmetPixel:
+      !(r > 185 && g > 170) specifically blocks the hi-vis yellow range
+      used by safety vests from triggering the helmet yellow rule.
+
+━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+D. DEPLOYMENT RECORD
+━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+
+  Python env   : C:\industry-safety-violation\venv_infer\
+  Python ver   : 3.13.15  (C:\Program Files\Python313\python.exe)
+  Packages     : flask, flask-cors, torch (CPU), torchvision, pillow
+  PyTorch      : CPU-only (--index-url https://download.pytorch.org/whl/cpu)
+  Model file   : model_output\ppe_classifier_full.pt
+  Server port  : 5001
+  Backend proxy: /api/model-inference       → /predict  (single image)
+                 /api/model-inference-batch → /predict-batch (N images, 1 call)
+  Start cmd    : .\venv_infer\Scripts\activate && python inference_server.py
+  Auto-launch  : start_inference.bat  or  npm run dev (all 3 servers)
+
+
+================================================================================
+14. COLOUR ANALYSIS LIMITATIONS BY ENVIRONMENT
+================================================================================
+
+  Environment               Accuracy   Why
+  ────────────────────────────────────────────────────────────────────────────
+  Outdoor construction      65–75%     Good light, clear backgrounds
+  Indoor factory (overhead) 55–65%     Background clutter
+  Welding area (arc active) 15–30%     Arc light/sparks = false positives;
+                                       dark welding helmets/FR clothing = misses
+  Chemical/maintenance      40–55%     Low light reduces colour saturation
+  Night shift               45–60%     Colour shift under artificial light
+
+  WELDING AREA SPECIFIC ISSUES:
+    Arc produces 10,000K white/yellow light → triggers helmet/vest rules everywhere
+    Sparks = orange pixels → trigger orange helmet and vest rules
+    Auto-darkening welding helmet = nearly BLACK → missed by all colour rules
+    FR clothing (leather, dark cotton) = dark colours → not detected as vest
+
+  RECOMMENDED FIX FOR WELDING:
+    Retrain MobileNetV2 with ~80 welding-area images in GearedorNot/ dataset:
+      - Workers wearing auto-darkening welding helmets
+      - Workers wearing FR clothing
+      - Welding area background with arc visible
+    python train_model.py  (after adding images)
+    The 97.18% model would override colour analysis via combineWithModel().
+
+
+================================================================================
+  END OF REPORT
 ================================================================================

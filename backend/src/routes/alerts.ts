@@ -1,5 +1,6 @@
 import { Router, type IRouter } from "express";
 import { alerts } from "../lib/mock-data";
+import { requireRole } from "../middleware/rbac";
 
 const router: IRouter = Router();
 
@@ -25,7 +26,7 @@ router.get("/alerts/:id", async (req, res): Promise<void> => {
   res.json(alert);
 });
 
-router.patch("/alerts/:id/acknowledge", async (req, res): Promise<void> => {
+router.patch("/alerts/:id/acknowledge", requireRole("supervisor"), async (req, res): Promise<void> => {
   const raw = Array.isArray(req.params.id) ? req.params.id[0] : req.params.id;
   const idx = alerts.findIndex(a => a.id === raw);
   if (idx === -1) {
@@ -39,7 +40,7 @@ router.patch("/alerts/:id/acknowledge", async (req, res): Promise<void> => {
   res.json(alerts[idx]);
 });
 
-router.patch("/alerts/:id/resolve", async (req, res): Promise<void> => {
+router.patch("/alerts/:id/resolve", requireRole("supervisor"), async (req, res): Promise<void> => {
   const raw = Array.isArray(req.params.id) ? req.params.id[0] : req.params.id;
   const idx = alerts.findIndex(a => a.id === raw);
   if (idx === -1) {

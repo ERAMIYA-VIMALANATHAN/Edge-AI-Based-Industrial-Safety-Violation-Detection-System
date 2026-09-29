@@ -588,7 +588,8 @@ export default function Cameras() {
         img.onerror = () => rej(new Error("Image load failed"));
       });
 
-      const dets = await detectPPE(img, workerRefs);
+      // 0.30 threshold for photos — background structures cause false positives at lower values
+      const dets = await detectPPE(img, workerRefs, 0.30);
       setMedia(camId, { type: "photo", url, photoDetections: dets });
 
       // Also call trained model for overall classification
@@ -802,7 +803,7 @@ export default function Cameras() {
                 </div>
 
                 {/* Action bar */}
-                <div className="px-4 py-3 bg-slate-950 border-t border-slate-800 flex flex-wrap justify-between gap-2 opacity-0 group-hover:opacity-100 transition-opacity">
+                <div className="px-4 py-3 bg-slate-950 border-t border-slate-800 flex flex-wrap justify-between gap-2 opacity-100 sm:opacity-0 sm:group-hover:opacity-100 transition-opacity">
                   <div className="flex gap-3 flex-wrap">
                     <button
                       data-testid={`button-upload-video-${cam.id}`}
@@ -869,7 +870,7 @@ export default function Cameras() {
       )}
 
       {/* ── Camera detail modal ────────────────────────────────────── */}
-      {selectedCam && (
+      {selectedCam && selectedMedia?.type === "photo" && (
         <CameraDetailModal
           cam={selectedCam}
           detections={selectedMedia?.photoDetections ?? []}

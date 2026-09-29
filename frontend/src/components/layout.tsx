@@ -3,6 +3,7 @@ import { Link, useLocation } from "wouter";
 import {
   Activity,
   AlertTriangle,
+  BarChart2,
   Bell,
   Camera,
   LayoutDashboard,
@@ -47,7 +48,7 @@ export function Layout({ children }: { children: React.ReactNode }) {
     { href: "/zones",        label: "Safety Zones",  icon: Map },
     { href: "/alerts",       label: "Alerts",        icon: AlertTriangle },
     { href: "/warning-logs", label: "Warning Logs",  icon: ShieldAlert },
-    { href: "/reports",      label: "Reports",       icon: Activity },
+    { href: "/reports",      label: "Reports",       icon: BarChart2 },
     { href: "/sensors",      label: "Sensors",       icon: Activity },
     { href: "/settings",     label: "Settings",      icon: Settings },
   ];

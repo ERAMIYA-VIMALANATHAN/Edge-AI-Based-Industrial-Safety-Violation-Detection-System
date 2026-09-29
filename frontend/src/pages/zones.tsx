@@ -112,9 +112,11 @@ export default function Zones() {
   });
 
   const onSubmit = (data: ZoneFormData) => {
-    // Generate dummy polygon if new
+    // Generate dummy polygon if new (offset so zones don't all overlap)
+    const off = editingZone ? 0 : Math.floor(Math.random() * 100);
     const dummyPolygon = editingZone?.polygon || [
-      { x: 100, y: 100 }, { x: 300, y: 100 }, { x: 300, y: 250 }, { x: 100, y: 250 }
+      { x: 60 + off, y: 60 + off }, { x: 260 + off, y: 60 + off },
+      { x: 260 + off, y: 200 + off }, { x: 60 + off, y: 200 + off },
     ];
 
     const payload = { ...data, polygon: dummyPolygon };

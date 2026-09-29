@@ -1,5 +1,22 @@
 import { Router, type IRouter } from "express";
+import { z } from "zod";
 import { workers, alerts, type Worker } from "../lib/mock-data";
+import { validateBody } from "../middleware/validate";
+import { requireRole } from "../middleware/rbac";
+
+const WorkerCreateSchema = z.object({
+  rfidId:     z.string().min(1).max(50),
+  name:       z.string().min(1).max(100),
+  department: z.string().min(1).max(100),
+  status:     z.enum(["active", "inactive", "on_leave"]).default("active"),
+});
+
+const WorkerUpdateSchema = z.object({
+  rfidId:     z.string().min(1).max(50).optional(),
+  name:       z.string().min(1).max(100).optional(),
+  department: z.string().min(1).max(100).optional(),
+  status:     z.enum(["active", "inactive", "on_leave"]).optional(),
+});
 
 const router: IRouter = Router();
 
@@ -11,12 +28,8 @@ router.get("/workers", async (req, res): Promise<void> => {
   res.json(result);
 });
 
-router.post("/workers", async (req, res): Promise<void> => {
-  const { rfidId, name, department, status } = req.body ?? {};
-  if (!rfidId || !name || !department) {
-    res.status(400).json({ error: "Missing required fields" });
-    return;
-  }
+router.post("/workers", requireRole("supervisor"), validateBody(WorkerCreateSchema), async (req, res): Promise<void> => {
+  const { rfidId, name, department, status } = req.body;
   const worker: Worker = {
     id: `w${Date.now()}`,
     rfidId,
@@ -43,7 +56,7 @@ router.get("/workers/:id", async (req, res): Promise<void> => {
   res.json(worker);
 });
 
-router.patch("/workers/:id", async (req, res): Promise<void> => {
+router.patch("/workers/:id", requireRole("supervisor"), validateBody(WorkerUpdateSchema), async (req, res): Promise<void> => {
   const raw = Array.isArray(req.params.id) ? req.params.id[0] : req.params.id;
   const idx = workers.findIndex(w => w.id === raw);
   if (idx === -1) {
@@ -58,7 +71,7 @@ router.patch("/workers/:id", async (req, res): Promise<void> => {
   res.json(workers[idx]);
 });
 
-router.delete("/workers/:id", async (req, res): Promise<void> => {
+router.delete("/workers/:id", requireRole("supervisor"), async (req, res): Promise<void> => {
   const raw = Array.isArray(req.params.id) ? req.params.id[0] : req.params.id;
   const idx = workers.findIndex(w => w.id === raw);
   if (idx === -1) {

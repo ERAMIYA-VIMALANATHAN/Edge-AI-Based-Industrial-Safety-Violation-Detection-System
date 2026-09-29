@@ -1,0 +1,293 @@
+================================================================================
+  AI REPORT — Real-Time PPE Detection System
+  Project: Industrial Safety Violation Detection System
+  Last Updated: 2026-09-29  (v2 — updated after system integration)
+================================================================================
+
+
+--------------------------------------------------------------------------------
+1. OVERVIEW — WHAT AI IS USED
+--------------------------------------------------------------------------------
+
+THREE systems run together on every detection cycle (Go Live or Photo Upload).
+All three work together automatically — no manual selection needed.
+
+  System 1 — COCO-SSD Neural Network       (person detection)
+  System 2 — Adaptive Colour Analysis      (per-item PPE classification)
+  System 3 — Trained MobileNetV2           (overall compliance verification)
+
+  Systems 1 & 2 run IN BROWSER (no server, no cloud, no internet after load).
+  System 3 runs on localhost:5001 via the Python inference server.
+
+  CHANGE FROM v1:
+    Originally only Systems 1 & 2 were in the pipeline. System 3 (your trained
+    MobileNetV2) was only used for the "Trained Model:" badge on camera cards.
+    Now all three feed into every bounding box decision on every person.
+
+
+--------------------------------------------------------------------------------
+2. SYSTEM 1 — COCO-SSD (Person Finder)
+--------------------------------------------------------------------------------
+
+Full Name  : Common Objects in Context — Single Shot MultiBox Detector
+Made by    : Google / TensorFlow team
+Trained on : MS-COCO dataset — 330,000 images, 80 object classes
+Framework  : TensorFlow.js — runs in browser via WebGL (GPU) or CPU
+Base arch  : lite_mobilenet_v2 — lightweight CNN for edge/mobile devices
+
+What it does:
+  Scans every video frame or image and returns detected objects.
+  We filter only class = "person".
+
+Output per detection:
+  { class:"person", score:0.87, bbox:[x,y,w,h] }
+
+Detection threshold (CHANGED in v2):
+  model.detect(source, 20, 0.10)   ← live camera
+  model.detect(source, 20, 0.30)   ← photo upload
+
+  WHY CHANGED:
+    Default minScore is 0.50 internally in COCO-SSD.
+    Close-up/partial persons (webcam, chest-up) score 0.15–0.40.
+    At 0.50, ALL real persons were discarded before our code ran.
+    Live camera always showed "0 PERSONS DETECTED".
+    Fix: pass 0.10 explicitly so lower-confidence partial views are detected.
+
+    Photo upload uses 0.30 instead of 0.10 because static images have more
+    background detail — construction equipment, yellow barriers, scaffolding
+    all score 0.10–0.25 as "person" in complex scenes. Using 0.30 eliminates
+    most background false positives (Omar Hassan 11%, David Kim 12% test case).
+
+
+--------------------------------------------------------------------------------
+3. SYSTEM 2 — ADAPTIVE COLOUR ANALYSIS ENGINE (PPE Classifier)
+--------------------------------------------------------------------------------
+
+Type     : Rule-based adaptive pixel clustering (NOT a neural network)
+Built by : Custom — written specifically for this project
+Input    : Person bounding box from COCO-SSD
+Output   : hasHelmet, helmetConf, helmetBbox, hasVest, vestConf, vestBbox
+
+HOW IT WORKS (v2 — completely rebuilt):
+
+  Step 1: isHelmetPixel(r,g,b) — 7 specific hard-hat colour rules only
+    White      : R>200 G>200 B>200
+    Yellow     : R>170 G>150 B<85  (excludes vest-yellow: !(R>185 G>170))
+    Lime-Yellow: R>185 G>210 B<70
+    Orange     : R>190 G>75 G<150 B<70
+    Red        : R>160 G<70 B<70
+    Blue       : B>R+40 B>G+30 B>110
+    Green      : G>R+40 G>B+30 G>110
+
+  Step 2: findColorCluster() — adaptive bounding box
+    Scans the zone pixel by pixel
+    Tracks which pixels match → finds min/max row/col → tight bbox
+    Computes clusterCenterY = average row of hits / zone height
+    Returns: score (density), tight (bbox), hitCount, clusterCenterY
+
+  Step 3: Three constraints for valid helmet detection:
+    a) score > 0.06            — at least 6% pixel density
+    b) clusterCenterY < 0.65   — cluster in UPPER 65% of scan zone
+                                  (bottom = vest/shoulder, not helmet)
+    c) hitCount > max(8, zoneArea × 0.05) — minimum 5% zone coverage
+
+  Step 4: Vest — same cluster approach, 1 constraint:
+    hitCount > max(10, vestZoneArea × 0.06) — minimum 6% zone coverage
+
+  WHAT WAS WRONG BEFORE (v1 issues):
+    Problem 1: isBrightSat catch-all matched ANY bright saturated non-skin pixel
+      → Yellow walls, orange equipment, green plants all triggered helmet detection
+      → Fix: removed entirely. Only specific hard-hat colours accepted.
+
+    Problem 2: Helmet zone was top 30% → included upper vest/shoulders
+      → Yellow safety vest at shoulders triggered yellow hard-hat rule
+      → Fix: 20% zone + clusterCenterY < 0.65 rejects shoulder intrusions
+
+    Problem 3: No minimum coverage requirement
+      → A few random pixels from a reflection → 99% confidence false positive
+      → Fix: hitCount > 5% of zone area required
+
+    Problem 4: Confidence formula too aggressive (raw × 450 + 30)
+      → Reached 99% at raw=0.15 — very easy for background noise to hit
+      → Fix: 40 + raw × 380 — borderline detections show 45–65% (honest)
+
+  THREE BOUNDING BOXES PER PERSON (new in v2):
+    Box 1 — Person bbox: full COCO-SSD detection, YOLO corners
+    Box 2 — Helmet bbox: tight cluster of helmet-coloured pixels (head zone)
+    Box 3 — Vest bbox  : tight cluster of vest-coloured pixels (torso zone)
+
+    Green solid  = detected (tight around actual pixels)
+    Red dashed   = not detected (full scan zone shown = where we looked)
+    This lets users see exactly WHERE the system searched and why it decided.
+
+
+--------------------------------------------------------------------------------
+4. SYSTEM 3 — TRAINED MobileNetV2 (Overall Verifier)
+--------------------------------------------------------------------------------
+
+Model    : MobileNetV2 (Transfer Learning on ImageNet)
+Dataset  : GearedorNot/ — 356 labeled images, 2 classes
+Accuracy : 97.18% validation accuracy (trained 2026-09-23)
+Framework: PyTorch → saved as ppe_classifier_full.pt
+Runs on  : localhost:5001 via inference_server.py (Flask, Python 3.13)
+Input    : Person crop scaled to 224×224 JPEG (base64)
+Output   : { wearing: bool, confidence: %, prediction: str, status: str }
+
+HOW IT'S INTEGRATED:
+  1. COCO-SSD detects person → colour analysis runs
+  2. Person crop extracted → POST /api/model-inference[-batch]
+  3. Node.js backend proxies to Python Flask → torch inference
+  4. combineWithModel() blends both results:
+
+     Model says WEARING:
+       Both items confirmed. Final = 0.6 × modelConf + 0.4 × colorConf
+       Decision threshold: 45 (lower — model confirms compliance)
+       Effect: corrects colour false negatives
+
+     Model says VIOLATION:
+       penaltyFactor = 0.55 × modelConf applied to colour positives
+       Effect: corrects colour false positives
+
+     Model OFFLINE (server not running):
+       Colour result used unchanged. Nothing breaks.
+
+BATCH INFERENCE (new in v2):
+  Go Live sends ALL person crops in ONE HTTP request to /predict-batch
+  Server runs model(batch_tensor) in one forward pass → returns all results
+  Single HTTP round-trip instead of N separate calls
+  Result: much less latency overhead in live video pipeline
+
+
+--------------------------------------------------------------------------------
+5. COMPLETE DETECTION PIPELINE
+--------------------------------------------------------------------------------
+
+Every 500ms (Go Live fast loop) or once per photo upload:
+
+  Source (video frame or image)
+          │
+          ▼
+  [COCO-SSD] model.detect(source, 20, minScore)
+  Filter: class="person" && score > minScore
+          │
+          │  For each person bbox:
+          ▼
+  [COLOUR ANALYSIS — Step 1 sync]
+    findColorCluster(top 20%, isHelmetPixel)
+      → score, clusterCenterY, hitCount, helmetBbox
+      → apply 3 constraints → hasHelmet, helmetConf
+    findColorCluster(torso 18–78%, isVestPixel)
+      → score, hitCount, vestBbox
+      → apply coverage constraint → hasVest, vestConf
+    estimateGender() → male/female → RFID assignment
+          │
+          ▼
+  [MOBILENETV2 — Step 2 async]
+    Go Live:   fetchModelResultsBatch() every 2s (batch, cached)
+    Photo:     fetchModelInference() per person (parallel)
+    Timeout:   4–5 seconds (graceful null on failure)
+          │
+          ▼
+  [COMBINE — Step 3]
+    combineWithModel(colorResult, modelResult)
+    → final hasHelmet, helmetConf, hasVest, vestConf
+          │
+          ▼
+  [DRAW — THREE BOXES]
+    drawDetections(ctx, detections, w, h)
+    Box 1: Person (YOLO corners, white/amber)
+    Box 2: Helmet (tight cluster, green/red)
+    Box 3: Vest   (tight cluster, green/red)
+          │
+          ▼
+  Update stats sidebar (Persons/Compliant/No Helmet/No Vest)
+  Fire violation alerts if hasHelmet=false OR hasVest=false
+
+
+--------------------------------------------------------------------------------
+6. TWO-LOOP GO LIVE ARCHITECTURE
+--------------------------------------------------------------------------------
+
+Problem solved: The old single loop waited for Model HTTP every 600ms.
+Model inference takes 100–400ms → total cycle ~800–1000ms → ~1 FPS → laggy.
+
+Solution: Two independent loops:
+
+  FAST LOOP (500ms):
+    detectPPEFast(video, workers, modelCacheRef.current)
+    COCO-SSD + colour analysis + apply cached model results
+    → Draws boxes IMMEDIATELY — never waits for HTTP
+    → Updates sidebar stats in real time
+
+  MODEL LOOP (2000ms):
+    fetchModelResultsBatch(video, currentBboxes)
+    → All persons in ONE HTTP request to /predict-batch
+    → Updates modelCacheRef.current in background
+    → Fast loop picks up new values on next cycle
+
+  Result:
+    Visual output: ~2 FPS (smooth, no waiting)
+    Model accuracy: updates every 2 seconds (transparent to user)
+
+
+--------------------------------------------------------------------------------
+7. MODEL LOADING LIFECYCLE
+--------------------------------------------------------------------------------
+
+  First open (cold start):
+    TF.js library  : 2–5 seconds
+    COCO-SSD model : 8–25 seconds (lite_mobilenet_v2 ~9MB)
+    Total          : 10–30 seconds
+    UI shows       : "Loading TF.js model…" spinner in sidebar
+                     "Loading AI model — detection will start shortly" in status bar
+
+  Subsequent opens (same session):
+    Singleton pattern: modelPromise cached after first load
+    Reloads instantly, detection starts within 1–2 seconds
+    UI shows: "AI Active" green badge
+
+  Inference server (MobileNetV2):
+    Pre-loaded when npm run dev starts (via concurrently)
+    Model stays in memory — no per-request loading
+    Per-request inference on CPU: ~50–200ms
+
+
+--------------------------------------------------------------------------------
+8. WHY DETECTIONS FAIL IN SPECIFIC SCENARIOS
+--------------------------------------------------------------------------------
+
+  Situation                  Root Cause                    Status
+  ────────────────────────────────────────────────────────────────────────────
+  0 persons detected         COCO-SSD minScore=0.5 default  FIXED (now 0.10)
+  Ghost persons in photos    Background scores 10-25%        FIXED (photo 0.30)
+  Helmet false positive 99%  isBrightSat + 30% zone         FIXED (removed + 20%)
+  Helmet wrong (vest colour) Vest-yellow in scan zone        FIXED (exclusion rule)
+  AI loading shows 0         No loading indicator            FIXED (aiReady state)
+  Lag on Go Live             Model HTTP in fast loop         FIXED (two-loop arch)
+  Camera denied on LAN       HTTP blocks getUserMedia        FIXED (HTTPS Vite)
+  Model not starting         Old venv broken (Python 3.14)   FIXED (venv_infer)
+
+  REMAINING KNOWN LIMITATIONS:
+    Welding areas: arc light, sparks, dark FR clothing → 15-30% accuracy
+    Very dark environments: colour saturation loss → lower confidence
+    Extreme close-up (face only): COCO-SSD may not detect even at 0.10
+    Non-standard PPE colours: non-hi-vis vests → not in colour rules
+
+
+--------------------------------------------------------------------------------
+9. FILES IN THE AI PIPELINE
+--------------------------------------------------------------------------------
+
+  frontend/src/lib/detection-model.ts     COCO-SSD singleton loader
+  frontend/src/lib/ppe-detection.ts       Core engine: all 3 systems, drawDetections
+  frontend/src/pages/dashboard.tsx        GoLiveCamera (two-loop), VideoDetectionFeed
+  frontend/src/pages/cameras.tsx          Photo upload + photo PPE analysis
+  backend/src/routes/inference.ts         Proxy to Python server (single + batch)
+  inference_server.py                     Flask server: /predict + /predict-batch
+  model_output/ppe_classifier_full.pt     Trained MobileNetV2 weights
+  model_output/metadata.json              Class names, accuracy, normalisation stats
+
+
+================================================================================
+  END OF AI REPORT
+================================================================================

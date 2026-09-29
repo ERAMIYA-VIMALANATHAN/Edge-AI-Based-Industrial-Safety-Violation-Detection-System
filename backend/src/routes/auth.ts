@@ -1,58 +1,74 @@
 import { Router, type IRouter } from "express";
+import bcrypt from "bcryptjs";
+import rateLimit from "express-rate-limit";
+import { createSession, deleteSession, getSession } from "../lib/sessions";
+import { logger } from "../lib/logger";
+
+// Max 10 login attempts per IP per 15 minutes
+const loginLimiter = rateLimit({
+  windowMs : 15 * 60 * 1000,
+  max      : 10,
+  message  : { error: "Too many login attempts — try again in 15 minutes" },
+  standardHeaders: true,
+  legacyHeaders  : false,
+});
 
 const router: IRouter = Router();
 
-// Mock user store
+// Passwords hashed with bcrypt rounds=10 at module load (one-time, not per-request)
 const USERS = [
-  { id: "u1", username: "admin", password: "admin123", role: "admin" as const, name: "Admin User" },
-  { id: "u2", username: "supervisor", password: "super123", role: "supervisor" as const, name: "John Supervisor" },
-  { id: "u3", username: "viewer", password: "view123", role: "viewer" as const, name: "View Only" },
+  {
+    id: "u1", username: "admin", role: "admin" as const, name: "Admin User",
+    passwordHash: bcrypt.hashSync("admin123", 10),
+  },
+  {
+    id: "u2", username: "supervisor", role: "supervisor" as const, name: "John Supervisor",
+    passwordHash: bcrypt.hashSync("super123", 10),
+  },
+  {
+    id: "u3", username: "viewer", role: "viewer" as const, name: "View Only",
+    passwordHash: bcrypt.hashSync("view123", 10),
+  },
 ];
 
-// Mock session store
-const sessions = new Map<string, { id: string; username: string; role: string; name: string }>();
-
-function generateToken(): string {
-  return Math.random().toString(36).substring(2) + Date.now().toString(36);
-}
-
-router.post("/auth/login", async (req, res): Promise<void> => {
+router.post("/auth/login", loginLimiter, async (req, res): Promise<void> => {
   const { username, password } = req.body ?? {};
+
   if (!username || !password) {
     res.status(400).json({ error: "Missing username or password" });
     return;
   }
-  const user = USERS.find(u => u.username === username && u.password === password);
-  if (!user) {
+
+  const user = USERS.find(u => u.username === username);
+  if (!user || !bcrypt.compareSync(password, user.passwordHash)) {
+    logger.warn({ username, ip: req.ip }, "AUTH: failed login attempt");
     res.status(401).json({ error: "Invalid credentials" });
     return;
   }
-  const token = generateToken();
+
   const userData = { id: user.id, username: user.username, role: user.role, name: user.name };
-  sessions.set(token, userData);
+  const token    = createSession(userData);
+  logger.info({ username: user.username, role: user.role, ip: req.ip }, "AUTH: login successful");
   res.json({ token, user: userData });
 });
 
 router.post("/auth/logout", async (req, res): Promise<void> => {
-  const authHeader = req.headers.authorization;
-  if (authHeader?.startsWith("Bearer ")) {
-    sessions.delete(authHeader.slice(7));
+  const header = req.headers.authorization;
+  if (header?.startsWith("Bearer ")) {
+    deleteSession(header.slice(7));
   }
   res.json({ message: "Logged out" });
 });
 
 router.get("/auth/me", async (req, res): Promise<void> => {
-  const authHeader = req.headers.authorization;
-  if (!authHeader?.startsWith("Bearer ")) {
-    // Return default admin for demo purposes
-    res.json({ id: "u1", username: "admin", role: "admin", name: "Admin User" });
+  const header = req.headers.authorization;
+  if (!header?.startsWith("Bearer ")) {
+    res.status(401).json({ error: "Unauthorized" });
     return;
   }
-  const token = authHeader.slice(7);
-  const user = sessions.get(token);
+  const user = getSession(header.slice(7));
   if (!user) {
-    // Return default admin for demo purposes (no strict auth in mock)
-    res.json({ id: "u1", username: "admin", role: "admin", name: "Admin User" });
+    res.status(401).json({ error: "Invalid or expired session" });
     return;
   }
   res.json(user);
