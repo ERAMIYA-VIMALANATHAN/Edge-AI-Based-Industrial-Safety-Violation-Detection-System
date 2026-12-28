@@ -2,6 +2,23 @@
 
 A real-time PPE (Personal Protective Equipment) compliance monitoring platform for construction and manufacturing worksites. Uses AI-powered computer vision to detect helmet and safety vest violations via live camera feeds.
 
+## Project Gallery
+
+<table>
+  <tr>
+    <td align="center"><img src="docs/images/live-detection.jpg" alt="Live safety detection demonstration" width="400"><br>Live detection demonstration</td>
+    <td align="center"><img src="docs/images/team-award.jpeg" alt="Team at the award presentation" width="400"><br>Team award presentation</td>
+  </tr>
+  <tr>
+    <td align="center"><img src="docs/images/hardware-prototype.jpg" alt="Hardware prototype on a breadboard" width="400"><br>Hardware prototype</td>
+    <td align="center"><img src="docs/images/wearable-display.jpeg" alt="Wearable PPE status display" width="400"><br>Wearable PPE status display</td>
+  </tr>
+  <tr>
+    <td align="center"><img src="docs/images/prototype-development.jpg" alt="Working on the hardware prototype" width="400"><br>Prototype development</td>
+    <td align="center"><img src="docs/images/hardware-prototype-detail.jpeg" alt="Hardware prototype detail" width="400"><br>Hardware prototype detail</td>
+  </tr>
+</table>
+
 ## Features
 
 - **Live PPE Detection** — In-browser TensorFlow.js (COCO-SSD + MobileNetV2) detects workers and classifies helmet/vest compliance in real time
